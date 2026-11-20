@@ -148,9 +148,7 @@ double TesseractDecoder::get_detcost(size_t d,
 
   for (int ei : active_d2e[d]) {
     ec = error_costs[ei];
-    if (ec.likelihood_cost * min_det_cost_det_count >=
-        min_cost * errors[ei].symptom.detectors.size())
-      break;
+    if (ec.likelihood_cost * min_det_cost_det_count >= min_cost * ec.num_detectors) break;
 
     dct = detector_cost_tuples[ei];
     if (!dct.error_blocked) {
@@ -267,9 +265,10 @@ void TesseractDecoder::update_internal_costs(const std::vector<size_t>& modified
     double min_cost = errors[ei].symptom.detectors.empty()
                           ? errors[ei].likelihood_cost
                           : errors[ei].likelihood_cost / errors[ei].symptom.detectors.size();
-    error_costs[ei] = {errors[ei].likelihood_cost, min_cost};
+    error_costs[ei] = {errors[ei].likelihood_cost, min_cost, errors[ei].symptom.detectors.size()};
   }
 
+  sparse_d2e_needs_full_rebuild = true;
   for (size_t detector : affected_detectors) {
     std::sort(d2e[detector].begin(), d2e[detector].end(), [this](size_t idx_a, size_t idx_b) {
       return error_costs[idx_a].min_cost < error_costs[idx_b].min_cost ||
@@ -335,7 +334,8 @@ void TesseractDecoder::initialize_structures(size_t num_detectors) {
     double min_cost = errors[i].symptom.detectors.empty()
                           ? errors[i].likelihood_cost
                           : errors[i].likelihood_cost / errors[i].symptom.detectors.size();
-    error_costs.push_back({errors[i].likelihood_cost, min_cost});
+    error_costs.push_back(
+        {errors[i].likelihood_cost, min_cost, errors[i].symptom.detectors.size()});
   }
 
   for (size_t d = 0; d < num_detectors; ++d) {
@@ -407,7 +407,19 @@ void TesseractDecoder::initialize_structures(size_t num_detectors) {
       }
     }
     sparse_error_active.assign(num_errors, 0);
+    sparsify_is_optional.assign(num_errors, 0);
+    for (int ei : sparsify_mandatory_errors) {
+      sparse_error_active[ei] = 1;
+    }
+    for (int ei : sparsify_optional_errors) {
+      sparsify_is_optional[ei] = 1;
+    }
+    sparse_overlap.assign(num_errors, 0);
+    sparse_detector_fired.assign(num_detectors, 0);
     sparse_d2e.resize(num_detectors);
+    sparse_mandatory_d2e.resize(num_detectors);
+    sparse_reactivated_by_detector.resize(num_detectors);
+    sparse_d2e_needs_full_rebuild = true;
   }
 }
 
@@ -821,69 +833,135 @@ void TesseractDecoder::decode_shots(std::vector<stim::SparseShot>& shots,
   }
 }
 
+void TesseractDecoder::reactivate_sparse_error(int ei) {
+  sparse_error_active[ei] = 1;
+  sparse_activated_errors.push_back(ei);
+  for (int d : edets[ei]) {
+    if (sparse_reactivated_by_detector[d].empty()) {
+      sparse_dirty_detectors.push_back(d);
+    }
+    sparse_reactivated_by_detector[d].push_back(ei);
+  }
+}
+
 void TesseractDecoder::build_sparse_d2e(const std::vector<uint64_t>& detections) {
-  std::vector<uint8_t> shot_dets(num_detectors, 0);
+  // Deactivate the optional errors reactivated for the previous shot and restore the lists of
+  // their detectors to the mandatory-only lists.
+  for (int ei : sparse_activated_errors) {
+    sparse_error_active[ei] = 0;
+  }
+  sparse_activated_errors.clear();
+  if (sparse_d2e_needs_full_rebuild) {
+    for (size_t d = 0; d < num_detectors; ++d) {
+      sparse_mandatory_d2e[d].clear();
+      for (int ei : d2e[d]) {
+        if (sparse_error_active[ei]) {
+          sparse_mandatory_d2e[d].push_back(ei);
+        }
+      }
+      sparse_d2e[d] = sparse_mandatory_d2e[d];
+    }
+    sparse_d2e_needs_full_rebuild = false;
+  } else {
+    for (int d : sparse_dirty_detectors) {
+      sparse_d2e[d] = sparse_mandatory_d2e[d];
+    }
+  }
+  sparse_dirty_detectors.clear();
+
+  // Count, for each optional error, how many of its detectors fired. Only errors adjacent to a
+  // fired detector can have a positive overlap.
+  sparse_touched_errors.clear();
+  int max_overlap = 0;
+  for (uint64_t d : detections) {
+    if (d >= num_detectors || sparse_detector_fired[d]) {
+      continue;
+    }
+    sparse_detector_fired[d] = 1;
+    for (int ei : d2e[d]) {
+      if (sparsify_is_optional[ei]) {
+        int overlap = ++sparse_overlap[ei];
+        if (overlap == 1) {
+          sparse_touched_errors.push_back(ei);
+        }
+        max_overlap = std::max(max_overlap, overlap);
+      }
+    }
+  }
   for (uint64_t d : detections) {
     if (d < num_detectors) {
-      shot_dets[d] = 1;
+      sparse_detector_fired[d] = 0;
     }
   }
 
-  std::fill(sparse_error_active.begin(), sparse_error_active.end(), 0);
-
-  for (int ei : sparsify_mandatory_errors) {
-    sparse_error_active[ei] = 1;
+  // Reactivate the `limit` touched errors that come first in the order (overlap descending,
+  // degree, likelihood cost, error index): all errors whose overlap exceeds a threshold, plus the
+  // first errors with the threshold overlap.
+  size_t limit =
+      std::min(static_cast<size_t>(config.sparsify_reactivate_limit), sparse_touched_errors.size());
+  if (limit == sparse_touched_errors.size()) {
+    for (int ei : sparse_touched_errors) {
+      reactivate_sparse_error(ei);
+    }
+  } else if (limit > 0) {
+    sparse_overlap_counts.assign(max_overlap + 1, 0);
+    for (int ei : sparse_touched_errors) {
+      ++sparse_overlap_counts[sparse_overlap[ei]];
+    }
+    int threshold = max_overlap;
+    size_t num_above = 0;
+    while (num_above + sparse_overlap_counts[threshold] < limit) {
+      num_above += sparse_overlap_counts[threshold];
+      --threshold;
+    }
+    sparse_threshold_errors.clear();
+    for (int ei : sparse_touched_errors) {
+      if (sparse_overlap[ei] > threshold) {
+        reactivate_sparse_error(ei);
+      } else if (sparse_overlap[ei] == threshold) {
+        sparse_threshold_errors.push_back(ei);
+      }
+    }
+    size_t num_needed = limit - num_above;
+    // A strict total order, so the first `num_needed` errors after nth_element are the same as
+    // after a full sort.
+    auto reactivation_less = [this](int a, int b) {
+      const ErrorCost& cost_a = error_costs[a];
+      const ErrorCost& cost_b = error_costs[b];
+      if (cost_a.num_detectors != cost_b.num_detectors) {
+        return cost_a.num_detectors < cost_b.num_detectors;
+      }
+      if (cost_a.likelihood_cost != cost_b.likelihood_cost) {
+        return cost_a.likelihood_cost < cost_b.likelihood_cost;
+      }
+      return a < b;
+    };
+    if (num_needed < sparse_threshold_errors.size()) {
+      std::nth_element(sparse_threshold_errors.begin(),
+                       sparse_threshold_errors.begin() + num_needed, sparse_threshold_errors.end(),
+                       reactivation_less);
+    }
+    for (size_t i = 0; i < num_needed; ++i) {
+      reactivate_sparse_error(sparse_threshold_errors[i]);
+    }
+  }
+  for (int ei : sparse_touched_errors) {
+    sparse_overlap[ei] = 0;
   }
 
-  struct OptionalErrorCandidate {
-    int error_index;
-    int overlap;
-    int degree;
-    double likelihood_cost;
+  // `d2e[d]` is sorted by this strict total order, so merging the mandatory errors of `d` with its
+  // reactivated errors yields `d2e[d]` filtered by `sparse_error_active`.
+  auto d2e_less = [this](int a, int b) {
+    return error_costs[a].min_cost < error_costs[b].min_cost ||
+           (error_costs[a].min_cost == error_costs[b].min_cost && a < b);
   };
-
-  std::vector<OptionalErrorCandidate> candidates;
-  candidates.reserve(sparsify_optional_errors.size());
-
-  for (int ei : sparsify_optional_errors) {
-    int overlap = 0;
-    for (int d : errors[ei].symptom.detectors) {
-      if (shot_dets[d]) {
-        overlap++;
-      }
-    }
-    if (overlap > 0) {
-      candidates.push_back({ei, overlap, static_cast<int>(errors[ei].symptom.detectors.size()),
-                            errors[ei].likelihood_cost});
-    }
-  }
-
-  std::sort(candidates.begin(), candidates.end(),
-            [](const OptionalErrorCandidate& a, const OptionalErrorCandidate& b) {
-              if (a.overlap != b.overlap) {
-                return a.overlap > b.overlap;
-              }
-              if (a.degree != b.degree) {
-                return a.degree < b.degree;
-              }
-              if (a.likelihood_cost != b.likelihood_cost) {
-                return a.likelihood_cost < b.likelihood_cost;
-              }
-              return a.error_index < b.error_index;
-            });
-
-  size_t limit = std::min(static_cast<size_t>(config.sparsify_reactivate_limit), candidates.size());
-  for (size_t i = 0; i < limit; ++i) {
-    sparse_error_active[candidates[i].error_index] = 1;
-  }
-
-  for (size_t d = 0; d < num_detectors; ++d) {
-    sparse_d2e[d].clear();
-    for (int ei : d2e[d]) {
-      if (sparse_error_active[ei]) {
-        sparse_d2e[d].push_back(ei);
-      }
-    }
+  for (int d : sparse_dirty_detectors) {
+    std::vector<int>& reactivated = sparse_reactivated_by_detector[d];
+    std::sort(reactivated.begin(), reactivated.end(), d2e_less);
+    sparse_d2e[d].resize(sparse_mandatory_d2e[d].size() + reactivated.size());
+    std::merge(sparse_mandatory_d2e[d].begin(), sparse_mandatory_d2e[d].end(), reactivated.begin(),
+               reactivated.end(), sparse_d2e[d].begin(), d2e_less);
+    reactivated.clear();
   }
 }
 
