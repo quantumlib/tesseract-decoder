@@ -49,17 +49,11 @@ def circuit_size(rel_path: str):
     return _SIZE_CACHE[rel_path]
 
 
-def stage3_decoder(num_dets: int, num_obs: int) -> str:
-    """Mirrors the Stage-3 dispatch in src/bp_main.cc (BPOSDPlus)."""
-    if num_dets > 6000:
-        return "Diversified MP-BP-OSD (random schedule, max_iter>=100, osd_order>=80); no Tesseract"
-    if num_dets <= 480 or num_obs <= 1:
-        return "Tesseract (--fallback-det-beam, capped at beam 14)"
-    if num_dets <= 1500:
-        return "Multi-Pass Tesseract (beam 12, 4 detector orders, pqlimit 1e5)"
-    if num_dets <= 3000:
-        return "Tesseract (beam 12, 4 detector orders, pqlimit 5e4)"
-    return "Multi-Pass Tesseract (beam 15, 16 detector orders, pqlimit 2e5)"
+STAGE3_DECODER_STR = (
+    "Per-shot: hits<=48 monolithic Tesseract (beam 12, pqlimit 25k); "
+    "hits>48 bounded two-pass Tesseract (pqlimit 10k); "
+    "deep MP-BP-OSD fallback (max_iter>=80, osd_order>=60)"
+)
 
 
 def recode(rec: dict) -> bool:
@@ -178,11 +172,11 @@ def main():
                     r["ler_per_round"] = round_ler(r["shot_error_rate"], r["r"])
                     if "k" in r and fam not in FILES and r.get("ler_per_round_per_logical") is not None:
                         r["ler_per_round_per_logical"] = round_ler(r["shot_error_rate"], r["r"] * r["k"])
+                if r["decoder_code"] == "[O+]":
+                    r["stage3_decoder"] = STAGE3_DECODER_STR
                 size = circuit_size(r["circuit_path"])
                 if size:
                     r["num_detectors"], r["num_observables"] = size
-                    if r["decoder_code"] == "[O+]":
-                        r["stage3_decoder"] = stage3_decoder(*size)
                 kept.append(r)
             ds["records"] = kept
             ds.pop("decoders", None)

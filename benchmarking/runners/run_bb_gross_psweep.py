@@ -134,7 +134,11 @@ GARI_DEM_RECIPE = (
     "demutil.gari.circuit_to_gari(circuit, "
     "prior_function=demutil.gari.tesseract_xor_prior_probabilities)"
 )
-STAGE3_DECODER_STR = "Tesseract (beam 12, 4 detector orders, pqlimit 5e4)"
+STAGE3_DECODER_STR = (
+    "Per-shot: hits<=48 monolithic Tesseract (beam 12, pqlimit 25k); "
+    "hits>48 bounded two-pass Tesseract (pqlimit 10k); "
+    "deep MP-BP-OSD fallback (max_iter>=80, osd_order>=60)"
+)
 
 
 def circuit_rel_path(p: float) -> str:

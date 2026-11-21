@@ -240,7 +240,11 @@ def enrich_stats_fields(rec: dict) -> dict:
     rec["time_per_shot_seconds"] = t_shot
     rec["time_per_round"] = t_round
     if rec["decoder_code"] == "[O+]":
-        rec.setdefault("stage3_decoder", "Tesseract (--fallback-det-beam, capped at beam 14)")
+        rec["stage3_decoder"] = (
+            "Per-shot: hits<=48 monolithic Tesseract (beam 12, pqlimit 25k); "
+            "hits>48 bounded two-pass Tesseract (pqlimit 10k); "
+            "deep MP-BP-OSD fallback (max_iter>=80, osd_order>=60)"
+        )
     return rec
 
 

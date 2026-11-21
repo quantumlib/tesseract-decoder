@@ -1,11 +1,11 @@
 % =============================================================================
 % AUTO-GENERATED FIGURE PROVENANCE MANIFEST (benchmarking/viz/export_static.py)
-% Git Commit: e417a35
+% Git Commit: 9d4091b
 % =============================================================================
 
 % === PROVENANCE: figures/tradeoff__code=all_families__dec=B_G_M_O_R_T__x=log.pdf ===
 % Figure Stem     : tradeoff__code=all_families__dec=B_G_M_O_R_T__x=log
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bb_d6_psweep.json, benchmarking/data/bb_gross_psweep.json, benchmarking/data/bivariate_bicycle.json, benchmarking/data/color_codes.json, benchmarking/data/mitten.json
 % Circuits / Tags : cc_d5, cc_d7, cc_d9, cc_d11, bb_d6, bb_d12_gross_p0.004, mitten_d10
 % Decoders        : B, G, M, O, O+, R, T
@@ -31,7 +31,7 @@
 % CLI Command [19] : relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60) --circuit "testdata/colorcodes/r=9,d=9,p=0.001,noise=si1000,c=superdense_color_code_Z,q=121,gates=cz.stim" --sample-num-shots 15000 --sample-seed 12345
 % CLI Command [20] : TelescopingDecoder(TelescopeConfig.preset_balanced(num_threads=64)) --circuit "testdata/colorcodes/r=9,d=9,p=0.001,noise=si1000,c=superdense_color_code_Z,q=121,gates=cz.stim" --sample-num-shots 15000 --sample-seed 12345
 % CLI Command [21] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 743680 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
-% CLI Command [22] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [22] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 743680 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [23] : relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60) --circuit "testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim" --sample-num-shots 3000 --sample-seed 42
 % CLI Command [24] : ./bazel-bin/src/tesseract --beam 20 --beam-climbing --no-revisit-dets --num-det-orders 16 --pqlimit 200000 --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.001,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 6000 --sample-seed 42 --threads 64
 % CLI Command [25] : ./bazel-bin/src/tesseract --dem bb_d6_gari.dem --detector-orders bb_d6_gari_ord.json --beam 5 --beam-climbing --no-revisit-dets --pqlimit 1000000 --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.001,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 50000 --sample-seed 42 --threads 64
@@ -44,17 +44,18 @@
 % CLI Command [32] : ./bazel-bin/src/tesseract --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --dem /tmp/tesseract_bench_dems/bb_d12_gross_p0.004_gari.dem --detector-orders /tmp/tesseract_bench_dems/bb_d12_gross_p0.004_gari_ord.json --sample-num-shots 64 --sample-seed 42 --threads 64 --stats-out - --beam 5 --beam-climbing --no-revisit-dets --pqlimit 1000000
 % CLI Command [33] : ./bazel-bin/src/tesseract --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 128 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --beam 20 --beam-climbing --no-revisit-dets --pqlimit 1000000 --num-det-orders 21 --det-order-index --det-order-seed 2384753
 % CLI Command [34] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 2048 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
-% CLI Command [35] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 512 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [35] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 2048 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [36] : relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60) --circuit "testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim" --sample-num-shots 500 --sample-seed 42
 % CLI Command [37] : TelescopingDecoder(TelescopeConfig.preset_balanced(num_threads=64)) --circuit "testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim" --sample-num-shots 1000 --sample-seed 42
 % CLI Command [38] : /tmp/tesseract_clean --dem testdata/mittencodes/mitten_gari.dem --detector-orders testdata/mittencodes/mitten_gari_ord.json --pqlimit 1000000 --beam 5 --beam-climbing --in /tmp/mitten_gari_dets_300k.b8 --in-format b8 --obs-in /tmp/mitten_gari_obs_300k.b8 --obs-in-format b8 --max-errors 20 --threads 192 --stats-out /tmp/topup_mitten_d10_G_real.json
 % CLI Command [39] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 1312768 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
-% CLI Command [40] : relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60)
+% CLI Command [40] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 1312768 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [41] : relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60)
 % =============================================================================
 
 % === PROVENANCE: figures/tradeoff__code=cc__d=7_9__dec=B_G_M_O__x=log.pdf ===
 % Figure Stem     : tradeoff__code=cc__d=7_9__dec=B_G_M_O__x=log
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/color_codes.json
 % Circuits / Tags : cc_d7, cc_d9
 % Decoders        : B, G, M, O, O+, R, T
@@ -76,7 +77,7 @@
 
 % === PROVENANCE: figures/tradeoff__code=cc__d=5_7_9__dec=B_G_M_O__x=log.pdf ===
 % Figure Stem     : tradeoff__code=cc__d=5_7_9__dec=B_G_M_O__x=log
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/color_codes.json
 % Circuits / Tags : cc_d5, cc_d7, cc_d9
 % Decoders        : B, G, M, O, O+, R, T
@@ -105,7 +106,7 @@
 
 % === PROVENANCE: figures/tradeoff__code=bb__d=6_12_gross__dec=B_G_M_O__x=log.pdf ===
 % Figure Stem     : tradeoff__code=bb__d=6_12_gross__dec=B_G_M_O__x=log
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bb_d6_psweep.json, benchmarking/data/bb_gross_psweep.json, benchmarking/data/bivariate_bicycle.json
 % Circuits / Tags : bb_d6, bb_d12_gross_p0.004
 % Decoders        : B, G, M, O, O+, R, T
@@ -121,14 +122,14 @@
 % CLI Command [9] : ./bazel-bin/src/tesseract --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --dem /tmp/tesseract_bench_dems/bb_d12_gross_p0.004_gari.dem --detector-orders /tmp/tesseract_bench_dems/bb_d12_gross_p0.004_gari_ord.json --sample-num-shots 64 --sample-seed 42 --threads 64 --stats-out - --beam 5 --beam-climbing --no-revisit-dets --pqlimit 1000000
 % CLI Command [10] : ./bazel-bin/src/tesseract --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 128 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --beam 20 --beam-climbing --no-revisit-dets --pqlimit 1000000 --num-det-orders 21 --det-order-index --det-order-seed 2384753
 % CLI Command [11] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 2048 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
-% CLI Command [12] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 512 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [12] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 2048 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [13] : relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60) --circuit "testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim" --sample-num-shots 500 --sample-seed 42
 % CLI Command [14] : TelescopingDecoder(TelescopeConfig.preset_balanced(num_threads=64)) --circuit "testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim" --sample-num-shots 1000 --sample-seed 42
 % =============================================================================
 
 % === PROVENANCE: figures/tradeoff__code=bb_d6__dec=B_G_M_O__x=log.pdf ===
 % Figure Stem     : tradeoff__code=bb_d6__dec=B_G_M_O__x=log
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bb_d6_psweep.json, benchmarking/data/bivariate_bicycle.json
 % Circuits / Tags : bb_d6
 % Decoders        : B, G, M, O, O+, R, T
@@ -144,7 +145,7 @@
 
 % === PROVENANCE: figures/tradeoff__code=gross_d12__dec=B_G_M_O__x=log.pdf ===
 % Figure Stem     : tradeoff__code=gross_d12__dec=B_G_M_O__x=log
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bb_gross_psweep.json
 % Circuits / Tags : bb_d12_gross_p0.004
 % Decoders        : B, G, M, O, O+, R, T
@@ -153,14 +154,14 @@
 % CLI Command [2] : ./bazel-bin/src/tesseract --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --dem /tmp/tesseract_bench_dems/bb_d12_gross_p0.004_gari.dem --detector-orders /tmp/tesseract_bench_dems/bb_d12_gross_p0.004_gari_ord.json --sample-num-shots 64 --sample-seed 42 --threads 64 --stats-out - --beam 5 --beam-climbing --no-revisit-dets --pqlimit 1000000
 % CLI Command [3] : ./bazel-bin/src/tesseract --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 128 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --beam 20 --beam-climbing --no-revisit-dets --pqlimit 1000000 --num-det-orders 21 --det-order-index --det-order-seed 2384753
 % CLI Command [4] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 2048 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
-% CLI Command [5] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 512 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [5] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 2048 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [6] : relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60) --circuit "testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim" --sample-num-shots 500 --sample-seed 42
 % CLI Command [7] : TelescopingDecoder(TelescopeConfig.preset_balanced(num_threads=64)) --circuit "testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim" --sample-num-shots 1000 --sample-seed 42
 % =============================================================================
 
 % === PROVENANCE: figures/tradeoff__code=mitten__d=10__dec=B_G_M_O__x=log.pdf ===
 % Figure Stem     : tradeoff__code=mitten__d=10__dec=B_G_M_O__x=log
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/mitten.json
 % Circuits / Tags : mitten_d10
 % Decoders        : B, G, M, O, O+, R, T
@@ -169,14 +170,14 @@
 % CLI Command [2] : /tmp/tesseract_clean --dem testdata/mittencodes/mitten_gari.dem --detector-orders testdata/mittencodes/mitten_gari_ord.json --pqlimit 1000000 --beam 5 --beam-climbing --in /tmp/mitten_gari_dets_300k.b8 --in-format b8 --obs-in /tmp/mitten_gari_obs_300k.b8 --obs-in-format b8 --max-errors 20 --threads 192 --stats-out /tmp/topup_mitten_d10_G_real.json
 % CLI Command [3] : ./bazel-bin/src/tesseract --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 2000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --beam 20 --beam-climbing --no-revisit-dets --pqlimit 1000000 --num-det-orders 21 --det-order-index --det-order-seed 2384753
 % CLI Command [4] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 1312768 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
-% CLI Command [5] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [5] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 1312768 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [6] : relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60)
 % CLI Command [7] : TelescopingDecoder(TelescopeConfig.preset_balanced(num_threads=64))
 % =============================================================================
 
 % === PROVENANCE: figures/stage_breakdown__code=cc__d=5_7_9_11__dec=BPOSD.pdf ===
 % Figure Stem     : stage_breakdown__code=cc__d=5_7_9_11__dec=BPOSD
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/color_codes.json
 % Circuits / Tags : cc_d5, cc_d7, cc_d9, cc_d11, cc_d13, cc_d15, cc_d17, cc_d19, cc_d21, cc_d23
 % Decoders        : O
@@ -195,7 +196,7 @@
 
 % === PROVENANCE: figures/stage_breakdown__code=cc__d=5_7_9_11__dec=BPOSDPlus.pdf ===
 % Figure Stem     : stage_breakdown__code=cc__d=5_7_9_11__dec=BPOSDPlus
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/color_codes.json
 % Circuits / Tags : cc_d5, cc_d7, cc_d9, cc_d11, cc_d13, cc_d15, cc_d17, cc_d19, cc_d21, cc_d23
 % Decoders        : O+
@@ -203,7 +204,7 @@
 % CLI Command [1] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=5,d=5,p=0.001,noise=si1000,c=superdense_color_code_Z,q=37,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [2] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=7,d=7,p=0.001,noise=si1000,c=superdense_color_code_Z,q=73,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [3] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=9,d=9,p=0.001,noise=si1000,c=superdense_color_code_Z,q=121,gates=cz.stim --sample-num-shots 150000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [4] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [4] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 743680 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [5] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=13,d=13,p=0.001,noise=si1000,c=superdense_color_code_Z,q=253,gates=cz.stim --sample-num-shots 20000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [6] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=15,d=15,p=0.001,noise=si1000,c=superdense_color_code_Z,q=337,gates=cz.stim --sample-num-shots 10000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [7] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=17,d=17,p=0.001,noise=si1000,c=superdense_color_code_Z,q=433,gates=cz.stim --sample-num-shots 4096 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
@@ -214,7 +215,7 @@
 
 % === PROVENANCE: figures/stage_breakdown__codes=all_families__dec=BPOSD.pdf ===
 % Figure Stem     : stage_breakdown__codes=all_families__dec=BPOSD
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bivariate_bicycle.json, benchmarking/data/color_codes.json, benchmarking/data/mitten.json
 % Circuits / Tags : cc_d5, cc_d7, cc_d9, cc_d11, bb_d6, bb_d12_gross, mitten_d10
 % Decoders        : O
@@ -230,7 +231,7 @@
 
 % === PROVENANCE: figures/stage_breakdown__codes=all_families__dec=BPOSDPlus.pdf ===
 % Figure Stem     : stage_breakdown__codes=all_families__dec=BPOSDPlus
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bivariate_bicycle.json, benchmarking/data/color_codes.json, benchmarking/data/mitten.json
 % Circuits / Tags : cc_d5, cc_d7, cc_d9, cc_d11, bb_d6, bb_d12_gross, mitten_d10
 % Decoders        : O+
@@ -238,15 +239,15 @@
 % CLI Command [1] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=5,d=5,p=0.001,noise=si1000,c=superdense_color_code_Z,q=37,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [2] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=7,d=7,p=0.001,noise=si1000,c=superdense_color_code_Z,q=73,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [3] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=9,d=9,p=0.001,noise=si1000,c=superdense_color_code_Z,q=121,gates=cz.stim --sample-num-shots 150000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [4] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [4] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 743680 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [5] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.001,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [6] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.001,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 50000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [7] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [7] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 1312768 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % =============================================================================
 
 % === PROVENANCE: figures/arch_flow__decoder=Tesseract_BPOSD.pdf ===
 % Figure Stem     : arch_flow__decoder=Tesseract_BPOSD
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bivariate_bicycle.json, benchmarking/data/color_codes.json, benchmarking/data/mitten.json
 % Circuits / Tags : bb_d6, cc_d7, cc_d9, mitten_d10
 % Decoders        : O
@@ -259,7 +260,7 @@
 
 % === PROVENANCE: figures/arch_flow__decoder=Tesseract_BPOSDPlus.pdf ===
 % Figure Stem     : arch_flow__decoder=Tesseract_BPOSDPlus
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bivariate_bicycle.json, benchmarking/data/color_codes.json, benchmarking/data/mitten.json
 % Circuits / Tags : bb_d6, cc_d7, cc_d9, mitten_d10
 % Decoders        : O+
@@ -267,12 +268,12 @@
 % CLI Command [1] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=7,d=7,p=0.001,noise=si1000,c=superdense_color_code_Z,q=73,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [2] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=9,d=9,p=0.001,noise=si1000,c=superdense_color_code_Z,q=121,gates=cz.stim --sample-num-shots 150000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [3] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.001,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [4] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [4] : ./bazel-bin/src/bp --dem testdata/mittencodes/mitten_mp.dem --sample-num-shots 1312768 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % =============================================================================
 
 % === PROVENANCE: figures/dem_transforms__dec=B_G_M.pdf ===
 % Figure Stem     : dem_transforms__dec=B_G_M
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bivariate_bicycle.json, benchmarking/data/color_codes.json, benchmarking/data/mitten.json
 % Circuits / Tags : cc_d5, cc_d7, bb_d6, mitten_d10
 % Decoders        : B, G, M, O
@@ -293,7 +294,7 @@
 
 % === PROVENANCE: figures/cc_scaling__code=cc__d=3_to_23__dec=all.pdf ===
 % Figure Stem     : cc_scaling__code=cc__d=3_to_23__dec=all
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/color_codes.json
 % Circuits / Tags : cc_d3, cc_d5, cc_d7, cc_d9, cc_d11, cc_d13, cc_d15, cc_d17, cc_d19, cc_d21, cc_d23
 % Decoders        : B, G, M, R, O, O+
@@ -357,7 +358,7 @@
 % CLI Command [57] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=5,d=5,p=0.001,noise=si1000,c=superdense_color_code_Z,q=37,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [58] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=7,d=7,p=0.001,noise=si1000,c=superdense_color_code_Z,q=73,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [59] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=9,d=9,p=0.001,noise=si1000,c=superdense_color_code_Z,q=121,gates=cz.stim --sample-num-shots 150000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [60] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [60] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=11,d=11,p=0.001,noise=si1000,c=superdense_color_code_Z,q=181,gates=cz.stim --sample-num-shots 743680 --sample-seed 777 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [61] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=13,d=13,p=0.001,noise=si1000,c=superdense_color_code_Z,q=253,gates=cz.stim --sample-num-shots 20000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [62] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=15,d=15,p=0.001,noise=si1000,c=superdense_color_code_Z,q=337,gates=cz.stim --sample-num-shots 10000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [63] : ./bazel-bin/src/bp --circuit testdata/colorcodes/r=17,d=17,p=0.001,noise=si1000,c=superdense_color_code_Z,q=433,gates=cz.stim --sample-num-shots 4096 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
@@ -368,7 +369,7 @@
 
 % === PROVENANCE: figures/bb_psweep__code=bb_d6__dec=all.pdf ===
 % Figure Stem     : bb_psweep__code=bb_d6__dec=all
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bb_d6_psweep.json
 % Circuits / Tags : bb_d6, bb_d6_p0.002, bb_d6_p0.003, bb_d6_p0.004, bb_d6_p0.005
 % Decoders        : B, G, M, R, O, O+
@@ -399,15 +400,15 @@
 % CLI Command [24] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 20000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
 % CLI Command [25] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.005,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 20000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
 % CLI Command [26] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.001,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 100000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [27] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.002,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 25000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [28] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.003,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 10000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [29] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 10000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [30] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.005,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 10000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [27] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.002,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 50000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [28] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.003,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 20000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [29] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 20000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [30] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=6,d=6,p=0.005,noise=si1000,c=bivariate_bicycle_Z,nkd=[[72,12,6]],q=144,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 20000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % =============================================================================
 
 % === PROVENANCE: figures/bb_psweep__code=bb_d12_gross__dec=all.pdf ===
 % Figure Stem     : bb_psweep__code=bb_d12_gross__dec=all
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/bb_gross_psweep.json
 % Circuits / Tags : bb_d12_gross, bb_d12_gross_p0.002, bb_d12_gross_p0.003, bb_d12_gross_p0.004, bb_d12_gross_p0.005
 % Decoders        : B, G, M, R, O, O+
@@ -439,14 +440,14 @@
 % CLI Command [25] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.005,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 1024 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2
 % CLI Command [26] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.001,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 50000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % CLI Command [27] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.002,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 20000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [28] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.003,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 2048 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [29] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 512 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
-% CLI Command [30] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.005,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 512 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [28] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.003,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 5000 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [29] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.004,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 2048 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
+% CLI Command [30] : ./bazel-bin/src/bp --circuit testdata/bivariatebicyclecodes/r=12,d=12,p=0.005,noise=si1000,c=bivariate_bicycle_Z,nkd=[[144,12,12]],q=288,iscolored=True,A_poly=x^3+y+y^2,B_poly=y^3+x+x^2.stim --sample-num-shots 1024 --sample-seed 42 --threads 64 --stats-out - --multipass --num-passes 2 --random-schedule --max-iter 20 --normalization-factor 0.75 --osd-order 10 --osd-weight 2 --bposd-plus
 % =============================================================================
 
 % === PROVENANCE: figures/fig_ablation_bp_comp.pdf ===
 % Figure Stem     : fig_ablation_bp_comp
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/ablation_4circuits_results.json
 % Circuits / Tags : cc_d11, bb_d6, bb_d12, mitten_d10
 % Decoders        : O
@@ -461,7 +462,7 @@
 
 % === PROVENANCE: figures/fig_ablation_bp_algo.pdf ===
 % Figure Stem     : fig_ablation_bp_algo
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/ablation_4circuits_results.json
 % Circuits / Tags : cc_d11, bb_d6, bb_d12, mitten_d10
 % Decoders        : O
@@ -476,7 +477,7 @@
 
 % === PROVENANCE: figures/fig_ablation_osd_comp.pdf ===
 % Figure Stem     : fig_ablation_osd_comp
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/ablation_4circuits_results.json
 % Circuits / Tags : cc_d11, bb_d6, bb_d12, mitten_d10
 % Decoders        : O
@@ -491,7 +492,7 @@
 
 % === PROVENANCE: figures/fig_ablation_osd_algo.pdf ===
 % Figure Stem     : fig_ablation_osd_algo
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/ablation_4circuits_results.json
 % Circuits / Tags : cc_d11, bb_d6, bb_d12, mitten_d10
 % Decoders        : O
@@ -506,7 +507,7 @@
 
 % === PROVENANCE: figures/fig_bp_minsum_4cycle.pdf ===
 % Figure Stem     : fig_bp_minsum_4cycle
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/ablation_4circuits_results.json
 % Circuits / Tags : cc_d11, bb_d6, mitten_d10
 % Decoders        : O
@@ -516,7 +517,7 @@
 
 % === PROVENANCE: figures/fig_gari_biclique_hmatrix.pdf ===
 % Figure Stem     : fig_gari_biclique_hmatrix
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/color_codes.json, benchmarking/data/bivariate_bicycle.json
 % Circuits / Tags : cc_d11, bb_d6, mitten_d10
 % Decoders        : G, O
@@ -526,7 +527,7 @@
 
 % === PROVENANCE: figures/fig_multipass_tanner.pdf ===
 % Figure Stem     : fig_multipass_tanner
-% Git Commit      : e417a35
+% Git Commit      : 9d4091b
 % Source JSON(s)  : benchmarking/data/ablation_4circuits_results.json
 % Circuits / Tags : cc_d11, bb_d6, mitten_d10
 % Decoders        : O
