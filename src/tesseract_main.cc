@@ -1162,20 +1162,20 @@ int main(int argc, char* argv[]) {
         size_t batch_idx;
         size_t b;
         size_t shot_idx;
-        uint8_t lc;
-        uint8_t m_lc;
         std::vector<uint8_t> stage2_obs;
         double mono_cost;
         double stage1_cost;
+        bool dis12;
       };
       std::vector<Stage3Ref> stage3_refs;
-      constexpr size_t kMaxAstarHits = 48;
+      // Joint monolithic A* preserves cross-component correlations on low-syndrome shots, while
+      // higher-syndrome disagreements use bounded two-pass A* so dense shots abort without stalls.
+      constexpr size_t kMaxMonoAstarHits = 48;
 
       if (!suspect_refs.empty()) {
         std::vector<std::unique_ptr<MultiPassBpDecoder>> s2_mp_decoders(args.num_threads);
-        const size_t s2_batch_size = std::min<size_t>(
-            512,
-            std::max<size_t>(1, (suspect_refs.size() + args.num_threads - 1) / args.num_threads));
+        const size_t s2_batch_size = std::clamp<size_t>(
+            (suspect_refs.size() + args.num_threads - 1) / args.num_threads, 16, 256);
         const size_t num_s2_batches = (suspect_refs.size() + s2_batch_size - 1) / s2_batch_size;
         std::vector<std::vector<Stage3Ref>> per_s2_stage3(num_s2_batches);
         std::vector<double> s2_time_seconds(num_s2_batches, 0.0);
@@ -1199,8 +1199,7 @@ int main(int argc, char* argv[]) {
                 s2_params.normalization_factor = 0.75f;
                 s2_params.osd_order = std::max(params.osd_order, 20);
                 s2_params.osd_weight = std::max(params.osd_weight, 2);
-                MultiPassBpConfig s2_cfg{
-                    s2_params, args.num_passes, {}, args.multipass_soft_reweight};
+                MultiPassBpConfig s2_cfg{s2_params, args.num_passes, {}, args.multipass_soft_reweight};
                 s2_mp_decoders[thread_idx] = std::make_unique<MultiPassBpDecoder>(dem, s2_cfg);
               }
               auto t0 = std::chrono::high_resolution_clock::now();
@@ -1219,12 +1218,9 @@ int main(int argc, char* argv[]) {
                     (ref.b < all_pred_costs[ref.batch_idx].size())
                         ? all_pred_costs[ref.batch_idx][ref.b]
                         : 1e9;
-                // Escalate Stage-1/Stage-2 disagreements unconditionally, plus low-syndrome shots
-                // where both BP passes hit near-tied OSD ambiguity so A* can arbitrate.
-                if (dis12 ||
-                    (ref.lc == 1 && m_lc == 1 && shots[ref.shot_idx].hits.size() <= kMaxAstarHits)) {
-                  per_s2_stage3[s2_idx].push_back({ref.batch_idx, ref.b, ref.shot_idx, ref.lc, m_lc,
-                                                   stage2_obs, m_cost, s1_cost});
+                if (dis12 || (ref.lc == 1 && m_lc == 1)) {
+                  per_s2_stage3[s2_idx].push_back(
+                      {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, m_cost, s1_cost, dis12});
                 }
               }
               auto t1 = std::chrono::high_resolution_clock::now();
@@ -1245,18 +1241,77 @@ int main(int argc, char* argv[]) {
         num_fallback_triggered = stage3_refs.size();
         constexpr double kCostTieMargin = 0.05;
         std::vector<Stage3Ref> astar_refs;
+        std::vector<Stage3Ref> mp_astar_refs;
         std::vector<Stage3Ref> deep_bp_refs;
-        astar_refs.reserve(stage3_refs.size());
-        deep_bp_refs.reserve(stage3_refs.size());
         for (auto& item : stage3_refs) {
-          if (shots[item.shot_idx].hits.size() <= kMaxAstarHits) {
+          if (shots[item.shot_idx].hits.size() <= kMaxMonoAstarHits) {
             astar_refs.push_back(std::move(item));
-          } else {
-            deep_bp_refs.push_back(std::move(item));
+          } else if (item.dis12) {
+            mp_astar_refs.push_back(std::move(item));
           }
         }
 
         if (!astar_refs.empty()) {
+          std::vector<double> s3_astar_time_seconds(astar_refs.size(), 0.0);
+          std::vector<uint8_t> astar_fallback_bp(astar_refs.size(), 0);
+          parallel_for_shots_in_order(
+              astar_refs.size(), args.num_threads,
+              [&](size_t thread_idx, size_t idx) {
+                const auto& ref = astar_refs[idx];
+                if (!fallback_decoders[thread_idx]) {
+                  TesseractConfig fb_cfg;
+                  fb_cfg.dem = dem;
+                  fb_cfg.det_beam = 12;
+                  fb_cfg.beam_climbing = false;
+                  fb_cfg.no_revisit_dets = true;
+                  fb_cfg.pqlimit = 25000;
+                  fb_cfg.detector_orders =
+                      make_detector_orders(4, DetectorOrder::Method::Index, 2384753);
+                  fallback_decoders[thread_idx] = std::make_unique<TesseractDecoder>(fb_cfg);
+                }
+                auto t0 = std::chrono::high_resolution_clock::now();
+                std::vector<uint64_t> dets(shots[ref.shot_idx].hits.begin(),
+                                           shots[ref.shot_idx].hits.end());
+                DecodeResult t_res = fallback_decoders[thread_idx]->decode_result(dets);
+                if (!t_res.low_confidence) {
+                  double best_cost = ref.stage1_cost;
+                  std::vector<uint8_t> best_obs = all_predictions[ref.batch_idx][ref.b];
+                  if (ref.dis12 && ref.mono_cost + kCostTieMargin < best_cost) {
+                    best_cost = ref.mono_cost;
+                    best_obs = ref.stage2_obs;
+                  }
+                  if (t_res.total_cost + kCostTieMargin < best_cost) {
+                    std::fill(best_obs.begin(), best_obs.end(), 0);
+                    for (int obs : t_res.predictions) {
+                      if (obs >= 0 && static_cast<size_t>(obs) < best_obs.size()) {
+                        best_obs[obs] = 1;
+                      }
+                    }
+                  }
+                  if (best_obs != all_predictions[ref.batch_idx][ref.b]) {
+                    num_fallback_substituted++;
+                    all_predictions[ref.batch_idx][ref.b] = std::move(best_obs);
+                  }
+                } else if (ref.dis12) {
+                  astar_fallback_bp[idx] = 1;
+                }
+                auto t1 = std::chrono::high_resolution_clock::now();
+                s3_astar_time_seconds[idx] =
+                    std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
+              },
+              [&](size_t idx) {
+                total_time_seconds = total_time_seconds + s3_astar_time_seconds[idx];
+                stage3_time_seconds += s3_astar_time_seconds[idx];
+                return true;
+              });
+          for (size_t idx = 0; idx < astar_refs.size(); ++idx) {
+            if (astar_fallback_bp[idx]) {
+              deep_bp_refs.push_back(std::move(astar_refs[idx]));
+            }
+          }
+        }
+
+        if (!mp_astar_refs.empty()) {
           const std::vector<int> s3_comps = classify_detector_components(dem);
           int first_comp = -1;
           int second_comp = -1;
@@ -1286,83 +1341,79 @@ int main(int argc, char* argv[]) {
             }
           }
 
-          std::vector<std::unique_ptr<MultiPassTesseractDecoder>> s3_mp_decoders(args.num_threads);
-          std::vector<double> s3_astar_time_seconds(astar_refs.size(), 0.0);
-          parallel_for_shots_in_order(
-              astar_refs.size(), args.num_threads,
-              [&](size_t thread_idx, size_t idx) {
-                const auto& ref = astar_refs[idx];
-                if (use_mp_astar && !s3_mp_decoders[thread_idx]) {
-                  MultiPassTesseractConfig mp_t_cfg;
-                  mp_t_cfg.num_passes = args.num_passes;
-                  mp_t_cfg.strategy = SchedulingStrategy::Causal;
-                  mp_t_cfg.detector_components = s3_comps;
-                  mp_t_cfg.component_config.dem = dem;
-                  mp_t_cfg.component_config.merge_errors = true;
-                  mp_t_cfg.component_config.beam_climbing = true;
-                  mp_t_cfg.component_config.no_revisit_dets = true;
-                  mp_t_cfg.component_config.det_beam = 12;
-                  mp_t_cfg.component_config.pqlimit = 100000;
-                  mp_t_cfg.component_config.detector_orders =
-                      make_detector_orders(4, DetectorOrder::Method::Index, 2384753);
-                  s3_mp_decoders[thread_idx] =
-                      std::make_unique<MultiPassTesseractDecoder>(mp_t_cfg);
-                } else if (!use_mp_astar && !fallback_decoders[thread_idx]) {
-                  TesseractConfig fb_cfg;
-                  fb_cfg.dem = dem;
-                  fb_cfg.det_beam = 12;
-                  fb_cfg.beam_climbing = true;
-                  fb_cfg.no_revisit_dets = true;
-                  fb_cfg.pqlimit = 100000;
-                  fb_cfg.detector_orders =
-                      make_detector_orders(4, DetectorOrder::Method::Index, 2384753);
-                  fallback_decoders[thread_idx] = std::make_unique<TesseractDecoder>(fb_cfg);
-                }
-                auto t0 = std::chrono::high_resolution_clock::now();
-                std::vector<uint64_t> dets(shots[ref.shot_idx].hits.begin(),
-                                           shots[ref.shot_idx].hits.end());
-                DecodeResult t_res = use_mp_astar
-                                         ? s3_mp_decoders[thread_idx]->decode_result(dets)
-                                         : fallback_decoders[thread_idx]->decode_result(dets);
-                // Compare against last_all_components_cost() for two-pass A* because
-                // DecodeResult::total_cost omits the pass-1 component cost. Stage 1 wins ties.
-                const double s3_cost = use_mp_astar
-                                           ? s3_mp_decoders[thread_idx]->last_all_components_cost()
-                                           : t_res.total_cost;
-                double best_cost = ref.stage1_cost;
-                std::vector<uint8_t> best_obs = all_predictions[ref.batch_idx][ref.b];
-                if (ref.mono_cost + kCostTieMargin < best_cost) {
-                  best_cost = ref.mono_cost;
-                  best_obs = ref.stage2_obs;
-                }
-                if (!t_res.low_confidence && s3_cost + kCostTieMargin < best_cost) {
-                  std::fill(best_obs.begin(), best_obs.end(), 0);
-                  for (int obs : t_res.predictions) {
-                    if (obs >= 0 && static_cast<size_t>(obs) < best_obs.size()) {
-                      best_obs[obs] = 1;
-                    }
+          if (use_mp_astar) {
+            std::vector<std::unique_ptr<MultiPassTesseractDecoder>> s3_mp_decoders(args.num_threads);
+            std::vector<double> s3_mp_time_seconds(mp_astar_refs.size(), 0.0);
+            std::vector<uint8_t> mp_fallback_bp(mp_astar_refs.size(), 0);
+            parallel_for_shots_in_order(
+                mp_astar_refs.size(), args.num_threads,
+                [&](size_t thread_idx, size_t idx) {
+                  const auto& ref = mp_astar_refs[idx];
+                  if (!s3_mp_decoders[thread_idx]) {
+                    MultiPassTesseractConfig mp_t_cfg;
+                    mp_t_cfg.num_passes = args.num_passes;
+                    mp_t_cfg.strategy = SchedulingStrategy::Causal;
+                    mp_t_cfg.detector_components = s3_comps;
+                    mp_t_cfg.component_config.dem = dem;
+                    mp_t_cfg.component_config.merge_errors = true;
+                    mp_t_cfg.component_config.beam_climbing = false;
+                    mp_t_cfg.component_config.no_revisit_dets = true;
+                    mp_t_cfg.component_config.det_beam = 12;
+                    mp_t_cfg.component_config.pqlimit = 10000;
+                    mp_t_cfg.component_config.detector_orders =
+                        make_detector_orders(4, DetectorOrder::Method::Index, 2384753);
+                    s3_mp_decoders[thread_idx] =
+                        std::make_unique<MultiPassTesseractDecoder>(mp_t_cfg);
                   }
-                }
-                if (best_obs != all_predictions[ref.batch_idx][ref.b]) {
-                  num_fallback_substituted++;
-                  all_predictions[ref.batch_idx][ref.b] = std::move(best_obs);
-                }
-                auto t1 = std::chrono::high_resolution_clock::now();
-                s3_astar_time_seconds[idx] =
-                    std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
-              },
-              [&](size_t idx) {
-                total_time_seconds = total_time_seconds + s3_astar_time_seconds[idx];
-                stage3_time_seconds += s3_astar_time_seconds[idx];
-                return true;
-              });
+                  auto t0 = std::chrono::high_resolution_clock::now();
+                  std::vector<uint64_t> dets(shots[ref.shot_idx].hits.begin(),
+                                             shots[ref.shot_idx].hits.end());
+                  DecodeResult t_res = s3_mp_decoders[thread_idx]->decode_result(dets);
+                  if (!t_res.low_confidence) {
+                    std::vector<uint8_t> t_obs(num_observables, 0);
+                    for (int obs : t_res.predictions) {
+                      if (obs >= 0 && static_cast<size_t>(obs) < t_obs.size()) {
+                        t_obs[obs] = 1;
+                      }
+                    }
+                    // Arbitrate using Stage-1/Stage-2 soft-reweight BP costs plus A* agreement rather
+                    // than last_all_components_cost() (which uses hard reweighting), and keep Stage 1
+                    // without running deep BP when A* confirms Stage 1.
+                    if (t_obs == ref.stage2_obs &&
+                        ref.mono_cost + kCostTieMargin < ref.stage1_cost) {
+                      num_fallback_substituted++;
+                      all_predictions[ref.batch_idx][ref.b] = ref.stage2_obs;
+                    } else if (t_obs != all_predictions[ref.batch_idx][ref.b]) {
+                      mp_fallback_bp[idx] = 1;
+                    }
+                  } else {
+                    mp_fallback_bp[idx] = 1;
+                  }
+                  auto t1 = std::chrono::high_resolution_clock::now();
+                  s3_mp_time_seconds[idx] =
+                      std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
+                },
+                [&](size_t idx) {
+                  total_time_seconds = total_time_seconds + s3_mp_time_seconds[idx];
+                  stage3_time_seconds += s3_mp_time_seconds[idx];
+                  return true;
+                });
+            for (size_t idx = 0; idx < mp_astar_refs.size(); ++idx) {
+              if (mp_fallback_bp[idx]) {
+                deep_bp_refs.push_back(std::move(mp_astar_refs[idx]));
+              }
+            }
+          } else {
+            for (auto& item : mp_astar_refs) {
+              deep_bp_refs.push_back(std::move(item));
+            }
+          }
         }
 
         if (!deep_bp_refs.empty()) {
           std::vector<std::unique_ptr<MultiPassBpDecoder>> s3_bp_decoders(args.num_threads);
-          const size_t s3_batch_size = std::min<size_t>(
-              512,
-              std::max<size_t>(1, (deep_bp_refs.size() + args.num_threads - 1) / args.num_threads));
+          const size_t s3_batch_size = std::clamp<size_t>(
+              (deep_bp_refs.size() + args.num_threads - 1) / args.num_threads, 16, 256);
           const size_t num_s3_batches = (deep_bp_refs.size() + s3_batch_size - 1) / s3_batch_size;
           std::vector<double> s3_bp_time_seconds(num_s3_batches, 0.0);
           parallel_for_shots_in_order(
@@ -1403,7 +1454,6 @@ int main(int argc, char* argv[]) {
                     best_obs = &ref.stage2_obs;
                   }
                   if (s3_cost + kCostTieMargin < best_cost) {
-                    best_cost = s3_cost;
                     best_obs = &s3_preds[loc];
                   }
                   if (*best_obs != all_predictions[ref.batch_idx][ref.b]) {

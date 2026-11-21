@@ -13,6 +13,20 @@
 #include "bp/bp_params.h"
 
 namespace bp {
+namespace {
+
+// Shared helper so Pass-2 prior setup and predicted_costs_batch evaluate the same objective.
+LLR_INT apply_reweight_llr(LLR_INT cur_p, LLR_INT reweight_llr, BpReweightMode mode) {
+  if (mode == BpReweightMode::kSoft) {
+    return std::min(cur_p, static_cast<LLR_INT>((cur_p + 3 * reweight_llr) / 4));
+  }
+  if (mode == BpReweightMode::kHard) {
+    return std::min(cur_p, reweight_llr);
+  }
+  return cur_p;
+}
+
+}  // namespace
 
 std::vector<int> classify_detector_components(const stim::DetectorErrorModel& dem) {
   stim::DetectorErrorModel flattened = dem.flattened();
@@ -457,11 +471,7 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
                 shot_sp.push_back({t_var, base_p});
                 cur_p_ptr = &shot_sp.back().second;
               }
-              *cur_p_ptr =
-                  (reweight_mode_ == BpReweightMode::kSoft)
-                      ? std::min(*cur_p_ptr,
-                                 static_cast<LLR_INT>((*cur_p_ptr + 3 * rule.reweight_llr) / 4))
-                      : std::min(*cur_p_ptr, rule.reweight_llr);
+              *cur_p_ptr = apply_reweight_llr(*cur_p_ptr, rule.reweight_llr, reweight_mode_);
             }
           }
         }
@@ -508,22 +518,26 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
     for (size_t s = 0; s < num_shots; ++s) {
       double cost = component_decoders_[src_c].decoder->cost_from_errors(
           comp_predicted_errors[src_c][s]);
-      if (dst_c != src_c) {
+      if (dst_c != src_c && reweight_mode_ != BpReweightMode::kNone) {
         std::map<size_t, LLR_INT> cond_llr;
         for (size_t v_src : comp_predicted_errors[src_c][s]) {
           auto it = reweight_map.find(v_src);
           if (it == reweight_map.end()) continue;
           for (const auto& rule : it->second) {
             if (rule.target_comp_idx != dst_c) continue;
-            auto [mit, ins] = cond_llr.try_emplace(rule.target_var_idx, rule.reweight_llr);
-            if (!ins) mit->second = std::min(mit->second, rule.reweight_llr);
+            auto [mit, ins] =
+                cond_llr.try_emplace(rule.target_var_idx, dst_priors[rule.target_var_idx]);
+            mit->second = apply_reweight_llr(mit->second, rule.reweight_llr, reweight_mode_);
           }
         }
         for (size_t v_dst : comp_predicted_errors[dst_c][s]) {
-          LLR_INT p = dst_priors[v_dst];
           auto it = cond_llr.find(v_dst);
-          if (it != cond_llr.end()) p = std::min(p, it->second);
+          LLR_INT p = (it != cond_llr.end()) ? it->second : dst_priors[v_dst];
           cost += llr_int_to_double(p);
+        }
+      } else if (dst_c != src_c) {
+        for (size_t v_dst : comp_predicted_errors[dst_c][s]) {
+          cost += llr_int_to_double(dst_priors[v_dst]);
         }
       }
       (*predicted_costs_batch)[s] = cost;
@@ -537,9 +551,12 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
     for (size_t s = 0; s < num_shots; ++s) {
       const uint8_t lc0 = comp_lc_saved[src_c][s];
       const uint8_t lc1 = comp_lc_saved[dst_c][s];
+      // Escalate final-pass near-tied OSD ambiguity, and multi-pass shots where Pass 1
+      // converged without OSD yet Pass 2 fell back to OSD; skip lc0 > 0 && lc1 == 2 since
+      // dual-OSD shots mostly represent clean dense errors rather than mis-reweighted splits.
       if (lc1 == 1) {
         (*low_confidence_shots)[s] = 1;
-      } else if (src_c != dst_c && lc0 == 1) {
+      } else if (src_c != dst_c && lc0 == 0 && lc1 == 2) {
         (*low_confidence_shots)[s] = 2;
       }
     }
