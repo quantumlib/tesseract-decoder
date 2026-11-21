@@ -1218,7 +1218,9 @@ int main(int argc, char* argv[]) {
                     (ref.b < all_pred_costs[ref.batch_idx].size())
                         ? all_pred_costs[ref.batch_idx][ref.b]
                         : 1e9;
-                if (dis12 || (ref.lc == 1 && m_lc == 1)) {
+                if (dis12 ||
+                    (ref.lc == 1 && m_lc == 1 &&
+                     shots[ref.shot_idx].hits.size() <= kMaxMonoAstarHits)) {
                   per_s2_stage3[s2_idx].push_back(
                       {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, m_cost, s1_cost, dis12});
                 }
@@ -1238,7 +1240,6 @@ int main(int argc, char* argv[]) {
       }
 
       if (!stage3_refs.empty()) {
-        num_fallback_triggered = stage3_refs.size();
         constexpr double kCostTieMargin = 0.05;
         std::vector<Stage3Ref> astar_refs;
         std::vector<Stage3Ref> mp_astar_refs;
@@ -1250,6 +1251,7 @@ int main(int argc, char* argv[]) {
             mp_astar_refs.push_back(std::move(item));
           }
         }
+        num_fallback_triggered = astar_refs.size() + mp_astar_refs.size();
 
         if (!astar_refs.empty()) {
           std::vector<double> s3_astar_time_seconds(astar_refs.size(), 0.0);
