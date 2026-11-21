@@ -295,4 +295,56 @@ TEST(OsdPostProcessorTest, OsdComputationalAblationsPreserveCodeword) {
   EXPECT_EQ(c3, c4);
 }
 
+TEST(OsdPostProcessorTest, AdaptiveKStarWindowAndFallback) {
+  size_t num_vars = 20;
+  size_t num_checks = 16;
+  std::vector<LLR_INT> priors(num_vars, llr_double_to_int(3.0));
+  TannerGraph graph(num_vars, num_checks, priors);
+  for (size_t v = 0; v < num_checks; ++v) {
+    graph.add_edge(v, v);
+  }
+  graph.add_edge(16, 0);
+  graph.add_edge(16, 1);
+  graph.add_edge(17, 2);
+  graph.add_edge(17, 3);
+  graph.add_edge(18, 0);
+  graph.add_edge(19, 1);
+  graph.build();
+
+  std::vector<uint64_t> detection_events = {0, 1};
+  std::vector<std::vector<int>> hyperedge_observables(num_vars);
+  hyperedge_observables[16] = {0};
+
+  std::vector<LLR_INT> posteriors(num_vars, llr_double_to_int(2.0));
+  posteriors[2] = llr_double_to_int(0.1);
+  posteriors[3] = llr_double_to_int(0.2);
+  posteriors[4] = llr_double_to_int(0.3);
+  posteriors[16] = llr_double_to_int(0.4);
+
+  BPResult result{false, 20};
+  OsdPostProcessor osd(graph, 4, 1, /*osd_truncation_factor=*/1.2f);
+  std::vector<size_t> errs_full;
+  size_t i_sat = 0;
+  size_t corr_size = 0;
+  auto obs_full = osd.process(result, posteriors, detection_events, hyperedge_observables,
+                              &errs_full, nullptr, /*custom_col_cap=*/0, &i_sat, &corr_size);
+  EXPECT_GT(i_sat, 1u);
+  EXPECT_EQ(corr_size, 1u);
+  ASSERT_EQ(obs_full.size(), 1u);
+  EXPECT_EQ(obs_full[0], 1);
+
+  // Even when custom_col_cap = 1 (< i_sat), the fallback expands working_cols so S_res is solved.
+  OsdPostProcessor osd0(graph, 0, 0, /*osd_truncation_factor=*/1.2f);
+  size_t i_sat0 = 0;
+  auto obs0_full = osd0.process(result, posteriors, detection_events, hyperedge_observables,
+                                nullptr, nullptr, /*custom_col_cap=*/0, &i_sat0);
+  size_t i_sat_fallback = 0;
+  std::vector<size_t> errs_tiny_cap;
+  auto obs_tiny = osd0.process(result, posteriors, detection_events, hyperedge_observables,
+                               &errs_tiny_cap, nullptr, /*custom_col_cap=*/1, &i_sat_fallback);
+  EXPECT_EQ(obs_tiny, obs0_full);
+  EXPECT_EQ(errs_tiny_cap, errs_full);
+  EXPECT_EQ(i_sat_fallback, i_sat0);
+}
+
 }  // namespace bp

@@ -10,18 +10,18 @@ the dataset under `benchmarking/data/raw/<family>/` so every number in
 Canonical decoder codes (one definition per code across all families):
   [B]   Baseline Tesseract
   [G]   Gari
-  [M]   Multi-Pass Tesseract, --beam 8 --pqlimit 100000 (canonical)
-  [M5]  Multi-Pass Tesseract, --beam 5 (ablation)
-  [M20] Multi-Pass Tesseract, --beam 20 --pqlimit 1000000 (ablation)
+  [M]   Multi-Pass Tesseract, --beam 20 --pqlimit 1000000 --num-det-orders 21
   [O]   Tesseract-BP-OSD
-  [C]   Tesseract-Cascade
+  [O+]  Tesseract BP-OSD+
   [R]   Relay-BP (external reference)
   [T]   Telescoping-BP (external reference)
-  [AQ]  AlphaQubit reference (hyperbolic only)
+  [L]   LDPC BP-OSD (external reference)
+  [AQ]  AlphaQubit reference (internal)
 """
 
 import json
 import pathlib
+import re
 import subprocess
 from typing import Callable, Optional
 
@@ -31,7 +31,13 @@ RAW_DIR = DATA_DIR / "raw"
 BP_BIN = "./bazel-bin/src/bp"
 TESSERACT_BIN = "./bazel-bin/src/tesseract"
 
-# Shared BP-OSD flags of [O] and [C].
+MP_DEM_RECIPE = (
+    "demutil.annotate_detector_bases(circuit.detector_error_model("
+    "decompose_errors=False, flatten_loops=True, allow_gauge_detectors=True, "
+    "approximate_disjoint_errors=1.0))"
+)
+
+# Shared BP-OSD flags of [O] and [O+].
 BP_OSD_FLAGS = [
     "--multipass",
     "--num-passes",
@@ -55,12 +61,12 @@ DECODERS = {
         "binary": BP_BIN,
         "flags": BP_OSD_FLAGS,
     },
-    "[C]": {
-        "decoder_key": "tesseract_cascade",
-        "mode": "mp_bp_osd_cascade",
-        "decoder_label": "[C] Tesseract-Cascade",
+    "[O+]": {
+        "decoder_key": "tesseract_bposd_plus",
+        "mode": "mp_bp_osd_plus",
+        "decoder_label": "[O+] Tesseract BP-OSD+",
         "binary": BP_BIN,
-        "flags": BP_OSD_FLAGS + ["--tesseract-fallback"],
+        "flags": BP_OSD_FLAGS + ["--bposd-plus"],
     },
     "[M]": {
         "decoder_key": "multipass_tesseract",
@@ -73,11 +79,16 @@ DECODERS = {
             "--num-passes",
             "2",
             "--beam",
-            "8",
+            "20",
             "--beam-climbing",
             "--no-revisit-dets",
             "--pqlimit",
-            "100000",
+            "1000000",
+            "--num-det-orders",
+            "21",
+            "--det-order-index",
+            "--det-order-seed",
+            "2384753",
         ],
     },
 }
@@ -87,22 +98,61 @@ CODE_META = {
     "[B]": ("baseline", "baseline", "[B] Baseline Tesseract"),
     "[G]": ("gari", "gari", "[G] Gari"),
     "[M]": ("multipass_tesseract", "multipass_tesseract", "[M] Multi-Pass Tesseract"),
-    "[M5]": (
-        "multipass_tesseract_b5",
-        "multipass_tesseract_b5",
-        "[M5] Multi-Pass Tesseract (beam 5)",
-    ),
-    "[M20]": (
-        "multipass_tesseract_b20",
-        "multipass_tesseract_b20",
-        "[M20] Multi-Pass Tesseract (beam 20)",
-    ),
     "[O]": ("tesseract_bp_osd", "mp_bp_osd", "[O] Tesseract-BP-OSD"),
-    "[C]": ("tesseract_cascade", "mp_bp_osd_cascade", "[C] Tesseract-Cascade"),
+    "[O+]": ("tesseract_bposd_plus", "mp_bp_osd_plus", "[O+] Tesseract BP-OSD+"),
     "[R]": ("relay_bp", "relay_bp", "[R] Relay-BP"),
     "[T]": ("telescoping_bp", "telescoping_bp", "[T] Telescoping-BP"),
+    "[L]": ("ldpc_bposd", "ldpc_bposd", "[L] LDPC BP-OSD"),
     "[AQ]": ("aq_baseline", "aq_baseline", "AQ Baseline"),
 }
+
+def parse_codes(raw_codes: str) -> list:
+    """Normalizes comma-separated canonical decoder codes."""
+    out = []
+    for tok in raw_codes.split(","):
+        s = tok.strip()
+        if not s:
+            continue
+        code = f"[{s.strip('[]')}]"
+        if code in ("[M5]", "[M20]"):
+            raise ValueError(f"{code} was removed; use [M] (beam 20, 21 orders)")
+        if code == "[C]":
+            raise ValueError("[C] was renamed to [O+]; use [O+] (--bposd-plus)")
+        if code not in out:
+            out.append(code)
+    return out
+
+
+def is_canonical_m(rec: dict) -> bool:
+    """Returns False for legacy [M] records run with det_beam != 20."""
+    if rec.get("decoder_code") != "[M]":
+        return True
+    det_beam = rec.get("det_beam")
+    if det_beam is not None and int(det_beam) != 20:
+        return False
+    cmd = str(rec.get("command_line") or "")
+    m_beam = re.search(r"(?:--beam(?:=|\s+)|det_beam=)(\d+)", cmd)
+    if m_beam is not None and int(m_beam.group(1)) != 20:
+        return False
+    return True
+
+
+def write_mp_dem(circuit_rel: str, out_path: pathlib.Path) -> None:
+    """Writes a basis-annotated DEM suitable for Multi-Pass Tesseract."""
+    import stim
+    from tesseract_decoder import demutil
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ckt = stim.Circuit.from_file(REPO_ROOT / circuit_rel)
+    dem = demutil.annotate_detector_bases(
+        ckt.detector_error_model(
+            decompose_errors=False,
+            flatten_loops=True,
+            allow_gauge_detectors=True,
+            approximate_disjoint_errors=1.0,
+        )
+    )
+    dem.to_file(out_path)
 
 LER_FORMULA = (
     "sinter piece error rate: ler_per_round = 0.5*(1-(1-2*shot_error_rate)^(1/r))"
@@ -253,12 +303,13 @@ def make_record(
     seed: int,
     commit: str,
     pieces_per_logical: Optional[int] = None,
+    count_low_confidence_as_errors: bool = True,
 ) -> dict:
     key, mode, label = CODE_META[code]
     n = int(stats["num_shots"])
     nerr = int(stats["num_errors"])
     low_c = int(stats.get("num_low_confidence", 0))
-    p = (nerr + low_c) / n
+    p = (nerr + low_c) / n if count_low_confidence_as_errors else nerr / n
     cpu = float(stats["total_time_seconds"])
     r = meta["r"]
     rec = dict(meta)
@@ -296,7 +347,8 @@ def make_record(
 def archive_raw(family: str, tag: str, code: str, command_line: str, stats: dict):
     d = RAW_DIR / family
     d.mkdir(parents=True, exist_ok=True)
-    name = f"{tag}_{code.strip('[]')}.json"
+    safe_code = code.strip("[]").replace("+", "plus")
+    name = f"{tag}_{safe_code}.json"
     (d / name).write_text(
         json.dumps({"command_line": command_line, "stats": stats}, indent=2) + "\n"
     )
@@ -310,10 +362,13 @@ def load_dataset(path: pathlib.Path) -> dict:
 
 
 def upsert(dataset: dict, rec: dict):
-    """Replaces any record with the same (tag, decoder_code)."""
-    k = (rec["tag"], rec["decoder_code"])
+    """Replaces any record with the same (tag, decoder_code) (and legacy [C] for [O+])."""
+    drop_codes = {rec["decoder_code"]}
+    if rec["decoder_code"] == "[O+]":
+        drop_codes.add("[C]")
     dataset["records"] = [
-        r for r in dataset["records"] if (r["tag"], r["decoder_code"]) != k
+        r for r in dataset["records"]
+        if not (r["tag"] == rec["tag"] and r["decoder_code"] in drop_codes)
     ] + [rec]
 
 
@@ -323,7 +378,7 @@ def save_dataset(path: pathlib.Path, dataset: dict, order: Callable = None):
     path.write_text(json.dumps(dataset, indent=2) + "\n")
 
 
-CODE_ORDER = ["[AQ]", "[B]", "[G]", "[M]", "[M5]", "[M20]", "[R]", "[T]", "[O]", "[C]"]
+CODE_ORDER = ["[AQ]", "[B]", "[G]", "[M]", "[R]", "[T]", "[L]", "[O]", "[O+]"]
 
 
 def record_order(tag_order: list):

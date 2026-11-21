@@ -25,7 +25,8 @@ std::vector<BPResult> bp_serial_min_sum(
     const std::vector<LLR_INT>* custom_priors_flat = nullptr, int damping_num = 0,
     std::vector<LLR_INT>* tstar_posteriors_flat = nullptr,
     bool serial_schedule = true, bool simd_batch = true,
-    size_t start_iter = 0, bool allow_early_stop = true);
+    size_t start_iter = 0, bool allow_early_stop = true,
+    std::vector<LLR_INT>* min_posteriors_flat = nullptr);
 
 // Dynamic Vacuum-Differential Wavefront Min-Sum BP.
 SparseShotBpResult bp_wavefront_min_sum_shot(

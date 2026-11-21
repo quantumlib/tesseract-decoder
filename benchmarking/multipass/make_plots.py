@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate unified tradeoff, Hyperbolic, and Stage Breakdown plots via benchmarking/viz/export_static.py."""
+"""Generate unified tradeoff and Stage Breakdown plots via benchmarking/viz/export_static.py."""
 
 import pathlib
 import sys

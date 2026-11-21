@@ -16,7 +16,8 @@ std::vector<BPResult> bp_min_sum_impl(
     std::vector<LLR_INT>& posteriors_flat, size_t max_iters, float normalization_factor,
     bool stop_at_convergence, bool random_schedule, uint64_t random_seed,
     const std::vector<LLR_INT>* custom_priors_flat, int damping_num,
-    std::vector<LLR_INT>* tstar_posteriors_flat, size_t start_iter, bool allow_early_stop) {
+    std::vector<LLR_INT>* tstar_posteriors_flat, size_t start_iter, bool allow_early_stop,
+    std::vector<LLR_INT>* min_posteriors_flat) {
   size_t actual_batch_size = detection_events_batch.size();
   if (actual_batch_size > kLanes) {
     throw std::invalid_argument("Provided batch size exceeds kLanes");
@@ -96,13 +97,21 @@ std::vector<BPResult> bp_min_sum_impl(
     if (tstar_posteriors_flat->size() < total_lanes) {
       tstar_posteriors_flat->resize(total_lanes);
     }
-    if (start_iter == 0) {
-      for (size_t i = 0; i < graph.num_vars; ++i) {
-        size_t base = i * kLanes;
-#pragma GCC ivdep
-        for (size_t b = 0; b < kLanes; ++b) {
-          (*tstar_posteriors_flat)[base + b] = posteriors_flat[base + b];
-        }
+    if (start_iter == 0 && max_iters == 0) {
+      for (size_t i = 0; i < total_lanes; ++i) {
+        (*tstar_posteriors_flat)[i] = posteriors_flat[i];
+      }
+    }
+  }
+  const bool track_traj = (min_posteriors_flat != nullptr);
+  bool traj_initialized = (start_iter > 0 && track_traj);
+  if (track_traj) {
+    if (min_posteriors_flat->size() < total_lanes) {
+      min_posteriors_flat->resize(total_lanes);
+    }
+    if (start_iter == 0 && max_iters == 0) {
+      for (size_t i = 0; i < total_lanes; ++i) {
+        (*min_posteriors_flat)[i] = posteriors_flat[i];
       }
     }
   }
@@ -329,7 +338,7 @@ std::vector<BPResult> bp_min_sum_impl(
       }
 
       const bool is_final_iter = (iter + 1 == max_iters);
-      const bool do_tstar_this_iter = track_tstar;
+      const bool do_tstar_this_iter = track_tstar && (iter >= 1 || is_final_iter);
       const bool need_counts = is_final_iter || do_tstar_this_iter;
       alignas(64) uint32_t unsat_count[kLanes] = {0};
 
@@ -377,7 +386,9 @@ std::vector<BPResult> bp_min_sum_impl(
       }
 
       alignas(64) uint8_t update_tstar[kLanes] = {0};
+      alignas(64) uint8_t just_converged[kLanes] = {0};
       bool any_update_tstar = false;
+      bool any_just_converged = false;
 
       for (size_t b = 0; b < actual_batch_size; ++b) {
         if (active_shots[b] && shot_converged[b]) {
@@ -387,14 +398,25 @@ std::vector<BPResult> bp_min_sum_impl(
           results[b].num_iters = iter + 1;
           results[b].unsat_checks = 0;
           min_unsat[b] = 0;
-          for (size_t v = 0; v < graph.num_vars; ++v) {
-            converged_posteriors_flat[v * kLanes + b] =
-                posteriors_flat[v * kLanes + b];
-          }
+          just_converged[b] = 1;
+          any_just_converged = true;
         } else if (do_tstar_this_iter && active_shots[b] && unsat_count[b] < min_unsat[b]) {
           min_unsat[b] = unsat_count[b];
           update_tstar[b] = 1;
           any_update_tstar = true;
+        }
+      }
+
+      if (any_just_converged && (!allow_early_stop || num_active > 0) && !is_final_iter) {
+        const LLR_INT* __restrict__ post_ptr = posteriors_flat.data();
+        for (size_t v = 0; v < graph.num_vars; ++v) {
+          size_t base = v * kLanes;
+#pragma GCC ivdep
+          for (size_t b = 0; b < kLanes; ++b) {
+            if (just_converged[b]) {
+              converged_posteriors_flat[base + b] = post_ptr[base + b];
+            }
+          }
         }
       }
 
@@ -412,6 +434,23 @@ std::vector<BPResult> bp_min_sum_impl(
         }
       }
 
+      if (track_traj && num_active > 0 && (iter >= 1 || is_final_iter)) {
+        LLR_INT* __restrict__ min_ptr = min_posteriors_flat->data();
+        const LLR_INT* __restrict__ post_ptr = posteriors_flat.data();
+        if (!traj_initialized) {
+#pragma GCC ivdep
+          for (size_t idx = 0; idx < total_lanes; ++idx) {
+            min_ptr[idx] = post_ptr[idx];
+          }
+          traj_initialized = true;
+        } else {
+#pragma GCC ivdep
+          for (size_t idx = 0; idx < total_lanes; ++idx) {
+            min_ptr[idx] = std::min(min_ptr[idx], post_ptr[idx]);
+          }
+        }
+      }
+
       if (is_final_iter) {
         for (size_t b = 0; b < actual_batch_size; ++b) {
           if (active_shots[b]) {
@@ -422,20 +461,26 @@ std::vector<BPResult> bp_min_sum_impl(
     }
   }
 
+  alignas(64) uint8_t restore_conv[kLanes] = {0};
+  bool any_restore_conv = false;
   for (size_t b = 0; b < actual_batch_size; ++b) {
     if (active_shots[b]) {
       results[b].converged = false;
       results[b].num_iters = iter;
     } else if (results[b].converged && results[b].num_iters < iter) {
-      for (size_t v = 0; v < graph.num_vars; ++v) {
-        posteriors_flat[v * kLanes + b] =
-            converged_posteriors_flat[v * kLanes + b];
-      }
+      restore_conv[b] = 1;
+      any_restore_conv = true;
     }
-    if (track_tstar && results[b].converged) {
-      for (size_t v = 0; v < graph.num_vars; ++v) {
-        (*tstar_posteriors_flat)[v * kLanes + b] =
-            posteriors_flat[v * kLanes + b];
+  }
+  if (any_restore_conv) {
+    LLR_INT* __restrict__ post_ptr = posteriors_flat.data();
+    for (size_t v = 0; v < graph.num_vars; ++v) {
+      size_t base = v * kLanes;
+#pragma GCC ivdep
+      for (size_t b = 0; b < kLanes; ++b) {
+        if (restore_conv[b]) {
+          post_ptr[base + b] = converged_posteriors_flat[base + b];
+        }
       }
     }
   }
@@ -451,18 +496,21 @@ std::vector<BPResult> bp_serial_min_sum(
     bool stop_at_convergence, bool random_schedule, uint64_t random_seed,
     const std::vector<LLR_INT>* custom_priors_flat, int damping_num,
     std::vector<LLR_INT>* tstar_posteriors_flat, bool serial_schedule, bool simd_batch,
-    size_t start_iter, bool allow_early_stop) {
+    size_t start_iter, bool allow_early_stop,
+    std::vector<LLR_INT>* min_posteriors_flat) {
   (void)simd_batch;
   if (serial_schedule) {
     return bp_min_sum_impl<BP_BATCH_SIZE, true>(
         graph, detection_events_batch, posteriors_flat, max_iters, normalization_factor,
         stop_at_convergence, random_schedule, random_seed, custom_priors_flat, damping_num,
-        tstar_posteriors_flat, start_iter, allow_early_stop);
+        tstar_posteriors_flat, start_iter, allow_early_stop,
+        min_posteriors_flat);
   }
   return bp_min_sum_impl<BP_BATCH_SIZE, false>(
       graph, detection_events_batch, posteriors_flat, max_iters, normalization_factor,
       stop_at_convergence, random_schedule, random_seed, custom_priors_flat, damping_num,
-      tstar_posteriors_flat, start_iter, allow_early_stop);
+      tstar_posteriors_flat, start_iter, allow_early_stop,
+      min_posteriors_flat);
 }
 
 namespace {

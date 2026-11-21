@@ -363,6 +363,7 @@ DecodeResult MultiPassTesseractDecoder::decode_result(const std::vector<uint64_t
   }
 
   std::array<DecodeResult, 2> component_results;
+  std::array<bool, 2> component_decoded = {false, false};
   std::array<std::map<size_t, double>, 2> probability_updates;
   bool aggregate_low_confidence = false;
 
@@ -386,6 +387,7 @@ DecodeResult MultiPassTesseractDecoder::decode_result(const std::vector<uint64_t
           updates.empty() ? component_decoder.decoder->decode_result(component_detections)
                           : component_decoder.decoder->decode_result(component_detections, updates);
       aggregate_low_confidence |= component_results[component].low_confidence;
+      component_decoded[component] = true;
     }
 
     if (is_final_pass) {
@@ -419,6 +421,12 @@ DecodeResult MultiPassTesseractDecoder::decode_result(const std::vector<uint64_t
       }
     }
     aggregate_cost += component_result.total_cost;
+  }
+  last_all_components_cost_ = 0;
+  for (size_t component = 0; component < component_results.size(); ++component) {
+    if (component_decoded[component]) {
+      last_all_components_cost_ += component_results[component].total_cost;
+    }
   }
 
   DecodeResult result;

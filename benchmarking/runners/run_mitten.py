@@ -5,12 +5,12 @@ Only a DEM is available (testdata/mittencodes/mitten_mp.dem, basis-annotated),
 so shots are sampled once with `stim.DetectorErrorModel.compile_sampler(seed)`
 into b8 files and fed to every decoder with `--in/--obs_in`.
 
-Fresh-runs [O] Tesseract-BP-OSD, [C] Tesseract-Cascade and [M] Multi-Pass
-Tesseract (beam 8) and upserts them into benchmarking/data/mitten.json.
+Fresh-runs [O] Tesseract-BP-OSD, [O+] Tesseract BP-OSD+, and [M] Multi-Pass
+Tesseract (beam 20, 21 orders) and upserts them into benchmarking/data/mitten.json.
 Headline numbers and `stage_breakdown` come from the same `--stats-out` run.
 
   bazel build --jobs=1 //src:bp //src:tesseract
-  python3 benchmarking/runners/run_mitten.py --codes O,C,M --threads 64
+  python3 benchmarking/runners/run_mitten.py --codes O,O+,M --threads 64
   python3 benchmarking/runners/normalize_datasets.py
 """
 
@@ -34,7 +34,7 @@ META = {
     "p": 0.001,
     "circuit_path": DEM,
 }
-SHOTS = {"[O]": 100000, "[C]": 100000, "[M]": 20000}
+SHOTS = {"[O]": 100000, "[O+]": 100000, "[M]": 2000}
 
 
 def write_shots(n: int, seed: int, out_dir: pathlib.Path):
@@ -52,7 +52,7 @@ def write_shots(n: int, seed: int, out_dir: pathlib.Path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--codes", default="O,C,M")
+    ap.add_argument("--codes", default="O,O+,M")
     ap.add_argument("--shots", type=int, default=0)
     ap.add_argument("--seed", type=int, default=12345)
     ap.add_argument("--threads", type=int, default=64)
@@ -68,7 +68,7 @@ def main():
             "git_commit": commit,
         }
     )
-    for code in [f"[{c.strip()}]" for c in args.codes.split(",")]:
+    for code in bc.parse_codes(args.codes):
         shots = args.shots or SHOTS[code]
         df, of = write_shots(shots, args.seed, pathlib.Path(args.shot_dir))
         cmd, stats = bc.run_decoder(

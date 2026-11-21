@@ -97,6 +97,14 @@ class MultiPassTesseractDecoder : public Decoder {
   /** Returns predictions and the cost of predictions made during the final pass. */
   DecodeResult decode_result(const std::vector<uint64_t>& detections) override;
 
+  /**
+   * Cost of the most recent `decode_result` call summed over every scheduled component, using
+   * each component's last decode. Unlike `DecodeResult::total_cost`, this includes components
+   * that ran only in an earlier pass, so it can be compared with two-pass BP costs
+   * (source component cost plus reweighted target component cost).
+   */
+  double last_all_components_cost() const { return last_all_components_cost_; }
+
  private:
   struct LocalReweightRule {
     size_t target_comp_idx;
@@ -120,6 +128,7 @@ class MultiPassTesseractDecoder : public Decoder {
   std::array<ComponentDecoder, 2> component_decoders;
   std::vector<std::vector<size_t>> pass_schedule;
   std::vector<int> global_det_to_comp_id;
+  double last_all_components_cost_ = 0;
 
   void initialize(const stim::DetectorErrorModel& dem, const std::vector<int>& detector_components,
                   const TesseractConfig& base_config);

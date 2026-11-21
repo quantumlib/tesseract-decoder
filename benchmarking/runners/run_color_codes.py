@@ -3,8 +3,8 @@
 
 Runs all 7 canonical decoders across odd distances d=3..23:
   - [O] Tesseract-BP-OSD
-  - [C] Tesseract-Cascade
-  - [M] Multi-Pass Tesseract (beam 8, pqlimit 100k)
+  - [O+] Tesseract BP-OSD+
+  - [M] Multi-Pass Tesseract (2 passes, beam 20, pqlimit 1M, 21 det orders)
   - [G] Gari (Gari DEM + detector orders, beam 5, pqlimit 1M)
   - [B] Baseline Tesseract (beam 20, 16 det orders, pqlimit 200k)
   - [R] Relay-BP (external relay_bp)
@@ -16,7 +16,7 @@ error bounds and CPU time per round (`time_per_round`).
 
 Run from the repo root:
   bazel build --jobs=1 //src:bp //src:tesseract
-  python3 benchmarking/runners/run_color_codes.py --codes O,C,M,G,B,R,T --threads 64
+  python3 benchmarking/runners/run_color_codes.py --codes O,O+,M,G,B,R,T --threads 64
   python3 benchmarking/runners/normalize_datasets.py
 """
 
@@ -53,7 +53,7 @@ SHOWDOWN_JSON = pathlib.Path(
     "/google/data/rw/users/ar/ariash/tesseract-bp/benchmarks/ultimate_showdown/results.json"
 )
 FAMILY = "color_codes"
-ALL_DECODERS = ["[B]", "[G]", "[M]", "[R]", "[T]", "[O]", "[C]"]
+ALL_DECODERS = ["[B]", "[G]", "[M]", "[R]", "[T]", "[O]", "[O+]"]
 
 CIRCUITS = [
     {"tag": "cc_d3", "d": 3, "q": 13, "n": 7},
@@ -85,7 +85,7 @@ SHOTS: Dict[str, Dict[str, int]] = {
         "cc_d21": 2048,
         "cc_d23": 2048,
     },
-    "[C]": {
+    "[O+]": {
         "cc_d3": 50000,
         "cc_d5": 100000,
         "cc_d7": 100000,
@@ -99,17 +99,14 @@ SHOTS: Dict[str, Dict[str, int]] = {
         "cc_d23": 2048,
     },
     "[M]": {
-        "cc_d3": 100000,
-        "cc_d5": 100000,
-        "cc_d7": 100000,
-        "cc_d9": 100000,
-        "cc_d11": 25000,
-        "cc_d13": 8000,
-        "cc_d15": 4000,
-        "cc_d17": 2000,
-        "cc_d19": 1000,
-        "cc_d21": 500,
-        "cc_d23": 300,
+        "cc_d3": 50000,
+        "cc_d5": 50000,
+        "cc_d7": 20000,
+        "cc_d9": 5000,
+        "cc_d11": 2000,
+        "cc_d13": 256,
+        "cc_d15": 256,
+        "cc_d17": 128,
     },
     "[G]": {
         "cc_d3": 50000,
@@ -241,7 +238,7 @@ def enrich_stats_fields(rec: dict) -> dict:
         nd, no = get_circuit_size(rec["circuit_path"])
         rec["num_detectors"] = nd
         rec["num_observables"] = no
-    if rec.get("decoder_code") == "[C]":
+    if rec.get("decoder_code") == "[O+]":
         rec["stage3_decoder"] = STAGE3_DECODER_STR
     return rec
 
@@ -332,7 +329,7 @@ def run_cli_decoder(
     dem_dir: pathlib.Path,
 ) -> Tuple[str, dict]:
     rel = circuit_path(c)
-    if code in ("[O]", "[C]"):
+    if code in ("[O]", "[O+]"):
         return bc.run_decoder(
             code,
             ["--circuit", rel],
@@ -523,7 +520,7 @@ def run_telescoping_bp_decoder(c: dict, shots: int, seed: int, threads: int) -> 
 
 
 def import_showdown_external_records(ds: dict, commit: str, threads: int = 64) -> int:
-    """Imports validated [R] and [T] (and [M5]) records for cc_d15 and cc_d23 from showdown results.json."""
+    """Imports validated [R] and [T] records for cc_d15 and cc_d23 from showdown results.json."""
     if not SHOWDOWN_JSON.exists():
         return 0
     rows = json.loads(SHOWDOWN_JSON.read_text())
@@ -532,7 +529,6 @@ def import_showdown_external_records(ds: dict, commit: str, threads: int = 64) -
     mode_to_code = {
         "relay_bp": "[R]",
         "telescoping_bp": "[T]",
-        "mp_tesseract_b5": "[M5]",
     }
     for row in rows:
         tag = row.get("tag")
@@ -551,15 +547,9 @@ def import_showdown_external_records(ds: dict, commit: str, threads: int = 64) -
                 f'relay_bp.RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60) '
                 f'--circuit "{rel}" --sample-num-shots {shots} --sample-seed {seed}'
             )
-        elif code == "[T]":
-            cmd = (
-                f'TelescopingDecoder(TelescopeConfig.preset_balanced(num_threads={threads})) '
-                f'--circuit "{rel}" --sample-num-shots {shots} --sample-seed {seed}'
-            )
         else:
             cmd = (
-                f'./bazel-bin/src/tesseract --dem <mp.dem> --multipass --num-passes 2 '
-                f'--pqlimit 1000000 --det-beam 5 --beam-climbing --no-revisit-dets '
+                f'TelescopingDecoder(TelescopeConfig.preset_balanced(num_threads={threads})) '
                 f'--circuit "{rel}" --sample-num-shots {shots} --sample-seed {seed}'
             )
         meta = {
@@ -596,16 +586,16 @@ def update_distance_sweep(ds: dict) -> None:
     ds["distance_sweep"] = [
         r
         for r in ds["records"]
-        if r["decoder_code"] in ("[O]", "[C]") and r.get("d") in (5, 7, 9, 11, 13, 15, 17, 19, 21, 23)
+        if r["decoder_code"] in ("[O]", "[O+]") and r.get("d") in (5, 7, 9, 11, 13, 15, 17, 19, 21, 23)
     ]
     ds["distance_sweep_note"] = (
-        "Copies of the canonical [O]/[C] records at d=5..23 (same runs as `records`)."
+        "Copies of the canonical [O]/[O+] records at d=5..23 (same runs as `records`)."
     )
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--codes", default="O,C,M,G,B,R,T")
+    ap.add_argument("--codes", default="O,O+,M,G,B,R,T")
     ap.add_argument("--tags", default=",".join(c["tag"] for c in CIRCUITS))
     ap.add_argument("--shots", type=int, default=0, help="override default shots")
     ap.add_argument("--seed", type=int, default=42)
@@ -625,7 +615,7 @@ def main() -> None:
     args = ap.parse_args()
 
     commit = bc.git_commit()
-    codes = [f"[{c.strip().strip('[]')}]" for c in args.codes.split(",") if c.strip()]
+    codes = bc.parse_codes(args.codes)
     tags = [t.strip() for t in args.tags.split(",") if t.strip()]
     dem_dir = pathlib.Path(args.dem_dir)
 
@@ -635,7 +625,7 @@ def main() -> None:
             "family": FAMILY,
             "description": (
                 "Superdense Color Code Z-memory circuits (SI1000, p=0.001, r=d), d=3..23, "
-                "across all 7 decoders ([B], [G], [M], [R], [T], [O], [C])."
+                "across all 7 decoders ([B], [G], [M], [R], [T], [O], [O+])."
             ),
             "git_commit": commit,
             "ler_per_round_formula": bc.LER_FORMULA,
@@ -681,7 +671,7 @@ def main() -> None:
                 )
                 continue
 
-            if code in ("[O]", "[C]", "[M]", "[G]", "[B]"):
+            if code in ("[O]", "[O+]", "[M]", "[G]", "[B]"):
                 cmd, stats = run_cli_decoder(code, c, shots, args.seed, args.threads, dem_dir)
             elif code == "[R]":
                 cmd, stats = run_relay_bp_decoder(c, shots, args.seed, args.threads)

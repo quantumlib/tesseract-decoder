@@ -208,7 +208,7 @@ void add_bp_module(py::module& root) {
           py::call_guard<py::scoped_ostream_redirect, py::scoped_estream_redirect>(),
           "Decodes a (num_shots, num_detectors) boolean batch; returns (predictions uint8[S, O], "
           "low-confidence reason codes uint8[S] (0 = confident, 1..5 = suspect), stage-1 "
-          "costs float64[S]) as used by the bp_main Tesseract-fallback cascade.");
+          "costs float64[S]) as used by the bp_main BPOSDPlus pipeline.");
 }
 
 }  // namespace bp

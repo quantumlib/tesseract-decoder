@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Tesseract Unified Interactive Visualizer &amp; Benchmark Explorer</title>
+  <title>Tesseract Benchmark Explorer</title>
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="shortcut icon" type="image/png" href="favicon.png">
   <style>
@@ -16,89 +16,85 @@
       --text-muted: #94a3b8;
       --blue: #38bdf8;
       --green: #34d399;
-      --amber: #f59e0b;
-      --red: #f87171;
-      --purple: #a78bfa;
       --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+    }
     body {
       background: var(--bg);
       color: var(--text-main);
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      min-height: 100vh;
+      height: 100vh;
+      height: 100dvh;
       display: flex;
       flex-direction: column;
-      padding: 16px 22px;
-      gap: 12px;
+      padding: 10px 16px;
+      gap: 8px;
     }
     header {
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
-      gap: 12px;
-      padding-bottom: 10px;
+      gap: 8px;
+      padding-bottom: 6px;
       border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
     }
     h1 {
-      font-size: 1.25rem;
+      font-size: 1.08rem;
       font-weight: 800;
       color: #f8fafc;
       letter-spacing: -0.02em;
     }
     .subtitle {
-      font-size: 0.80rem;
+      font-size: 0.74rem;
       color: var(--text-muted);
-      margin-top: 2px;
+      margin-top: 1px;
     }
-    .top-nav-tabs {
+    .header-actions {
       display: flex;
+      align-items: center;
       gap: 8px;
       flex-wrap: wrap;
-      background: rgba(15, 23, 42, 0.75);
-      padding: 6px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
     }
-    .nav-tab-btn {
-      padding: 8px 14px;
+    .share-btn {
+      padding: 6px 12px;
       border-radius: 7px;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-secondary);
-      font-size: 0.78rem;
+      border: 1px solid var(--blue);
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--blue);
+      font-size: 0.76rem;
       font-weight: 700;
       cursor: pointer;
       transition: all 0.15s ease;
-      display: flex;
-      align-items: center;
-      gap: 6px;
     }
-    .nav-tab-btn:hover {
-      border-color: var(--border);
+    .share-btn:hover {
+      background: rgba(56, 189, 248, 0.25);
       color: #fff;
-      background: rgba(30, 41, 59, 0.7);
     }
-    .nav-tab-btn.active {
-      border-color: var(--blue);
-      background: rgba(56, 189, 248, 0.16);
-      color: var(--blue);
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.18);
+    .share-btn.copied {
+      border-color: var(--green);
+      background: rgba(52, 211, 153, 0.18);
+      color: var(--green);
     }
     .sub-bar {
       display: flex;
       align-items: center;
-      justify-content: space-between;
       flex-wrap: wrap;
       gap: 8px;
-      padding: 6px 12px;
+      padding: 6px 10px;
       background: rgba(30, 41, 59, 0.55);
       border: 1px solid var(--border);
       border-radius: 8px;
+      flex-shrink: 0;
     }
     .sub-bar-label {
-      font-size: 0.75rem;
+      font-size: 0.70rem;
       font-weight: 700;
       color: var(--text-muted);
       text-transform: uppercase;
@@ -106,16 +102,16 @@
     }
     .preset-tabs {
       display: flex;
-      gap: 6px;
+      gap: 5px;
       flex-wrap: wrap;
     }
     .preset-btn {
-      padding: 5px 11px;
+      padding: 4px 9px;
       border-radius: 6px;
       border: 1px solid var(--border);
       background: var(--bg-card);
       color: var(--text-secondary);
-      font-size: 0.74rem;
+      font-size: 0.71rem;
       font-weight: 700;
       cursor: pointer;
       transition: all 0.15s;
@@ -131,23 +127,26 @@
     }
     #main-mount {
       flex: 1;
-      min-height: 660px;
-      background: rgba(15, 23, 42, 0.55);
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+      background: #ffffff;
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
+      border-radius: 10px;
+      padding: 8px;
       display: flex;
       flex-direction: column;
     }
     footer {
-      font-size: 0.73rem;
+      font-size: 0.70rem;
       color: var(--text-muted);
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 8px;
-      padding-top: 6px;
+      padding-top: 4px;
       border-top: 1px solid rgba(51, 65, 85, 0.5);
+      flex-shrink: 0;
     }
     code {
       font-family: var(--font-mono);
@@ -158,213 +157,363 @@
 <body>
   <header>
     <div>
-      <h1>Tesseract Unified Interactive Visualizer Suite</h1>
-      <div class="subtitle">Single Canonical Home (<code>benchmarking/viz/</code>) — Synchronized with Static Paper Figures &amp; Presentation Deck</div>
+      <h1>Tesseract Benchmark Explorer</h1>
+      <div class="subtitle">Filter by circuit family, distance, decoder, or scale; the URL updates live for sharing</div>
     </div>
-    <nav class="top-nav-tabs" id="top-nav-tabs">
-      <button class="nav-tab-btn active" data-viz="viz_plot">1. Benchmark Plots (<code>viz_plot</code>)</button>
-      <button class="nav-tab-btn" data-viz="stim3d_shattering">2. 3D DEM: Monolithic [B] vs Gari [G] vs Shattering [M] (<code>stim3d_shattering</code>)</button>
-      <button class="nav-tab-btn" data-viz="bp_osd_isd_pipeline">3. BP-OSD Engine Explorer (<code>bp_osd_isd_pipeline</code>)</button>
-      <button class="nav-tab-btn" data-viz="cascade_funnel_explorer">4. 3-Stage Hybrid Funnel (<code>cascade_funnel_explorer</code>)</button>
-    </nav>
+    <div class="header-actions">
+      <button class="share-btn" id="copy-link-btn" type="button">Copy Share Link</button>
+    </div>
   </header>
 
   <div class="sub-bar" id="sub-bar">
-    <span class="sub-bar-label" id="sub-bar-label">Benchmark Plot Presets:</span>
+    <span class="sub-bar-label">Presets:</span>
     <div class="preset-tabs" id="preset-tabs"></div>
   </div>
 
   <main id="main-mount"></main>
 
   <footer>
-    <span>Canonical Data &amp; Modules: <code>benchmarking/viz/{datasets,plot_widget,qec_primitives,stim3d_shattering,bp_osd_isd_pipeline,cascade_funnel_explorer}.js</code></span>
-    <span>Static PDF/PNG Exporter: <code>python3 benchmarking/viz/export_static.py</code></span>
+    <span>Data &amp; Widget: <code>benchmarking/viz/{datasets,plot_widget}.js</code></span>
+    <span>Static Exporter: <code>python3 benchmarking/viz/export_static.py</code></span>
   </footer>
 
-  <script src="datasets.js"></script>
-  <script src="plot_widget.js"></script>
-  <script src="qec_primitives.js"></script>
-  <script src="stim3d_shattering.js"></script>
-  <script src="bp_osd_isd_pipeline.js"></script>
-  <script src="cascade_funnel_explorer.js"></script>
+  <script src="datasets.js?v=20261121_0820"></script>
+  <script src="plot_widget.js?v=20261121_0820"></script>
   <script>
     (function () {
-      var PLOT_PRESETS = [
+      var ds = window.TESSERACT_VIZ_DATASETS || window.TESSERACT_DATASETS || {};
+      var records = Array.isArray(ds.records) ? ds.records : [];
+      var psweepRecords = Array.isArray(ds.psweep_records) ? ds.psweep_records : [];
+      var availableCodes = {};
+      records.forEach(function (r) {
+        if (r && r.tag) availableCodes[r.tag] = true;
+      });
+      var psweepCodes = {};
+      psweepRecords.forEach(function (r) {
+        if (!r) return;
+        if (r.tag) psweepCodes[r.tag] = true;
+        if (r.base_tag) psweepCodes[r.base_tag] = true;
+      });
+      var hasStageTelemetry = records.some(function (r) {
+        return r && r.stage1_bp_shots_pct !== null && r.stage1_bp_shots_pct !== undefined;
+      });
+
+      var BASE_PRESETS = [
         {
-          label: "Color Codes Tradeoff (d=5,7,9,11)",
+          id: "unified",
+          label: "All Families Tradeoff",
+          props: {
+            view: "tradeoff",
+            preset: "unified",
+            codes: ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", "bb_d12_gross_p0.004", "mitten_d10"],
+            decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
+          }
+        },
+        {
+          id: "color_codes",
+          label: "Color Codes Tradeoff (d=5,7,9)",
           props: {
             view: "tradeoff",
             preset: "color_codes",
-            distances: [5, 7, 9, 11]
+            codes: ["cc_d5", "cc_d7", "cc_d9"],
+            decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
           }
         },
         {
-          label: "Color Code Distance Scaling (d=3..23)",
+          id: "cc_scaling",
+          label: "Color Code Scaling (d=3..23)",
           props: {
-            view: "cc_scaling"
+            view: "cc_scaling",
+            decoders: ["B", "G", "M", "R", "O", "O+", "L"]
           }
         },
         {
-          label: "Bivariate Bicycle & Gross (d=6,12)",
+          id: "bivariate_bicycle",
+          label: "BB (p=0.001) & Gross (p=0.004)",
           props: {
             view: "tradeoff",
             preset: "bivariate_bicycle",
-            codes: ["bb_d6", "bb_d12_gross"]
+            codes: ["bb_d6", "bb_d12_gross_p0.004"],
+            decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
           }
         },
         {
-          label: "BB [[72,12,6]] Noise Sweep (p)",
+          id: "gross",
+          label: "Gross [[144,12,12]] (p=0.004)",
+          props: {
+            view: "tradeoff",
+            preset: "gross",
+            codes: ["bb_d12_gross_p0.004"],
+            decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
+          }
+        },
+        {
+          id: "bb_d6_psweep",
+          label: "BB [[72,12,6]] p-Sweep",
           props: {
             view: "bb_psweep",
-            code: "bb_d6"
+            code: "bb_d6",
+            decoders: ["B", "G", "M", "R", "O", "O+", "L"]
           }
         },
         {
-          label: "Gross [[144,12,12]] Noise Sweep (p)",
+          id: "bb_gross_psweep",
+          label: "Gross [[144,12,12]] p-Sweep",
           props: {
             view: "bb_psweep",
-            code: "bb_d12_gross"
+            code: "bb_d12_gross",
+            decoders: ["B", "G", "M", "R", "O", "O+", "L"]
           }
         },
         {
-          label: "High-Rate Mitten [[150,30,10]]",
+          id: "mitten",
+          label: "Mitten [[150,30,10]]",
           props: {
             view: "tradeoff",
             preset: "mitten",
-            code: "mitten_d10"
+            codes: ["mitten_d10"],
+            decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
           }
         },
         {
-          label: "Hyperbolic Octagon vs AlphaQubit",
-          props: {
-            view: "hyperbolic",
-            preset: "hyperbolic",
-            norm: "per_logical"
-          }
-        },
-        {
+          id: "stage_cc",
           label: "Stage Breakdown (Color Codes)",
           props: {
             view: "stage_breakdown",
             preset: "cc_d5_7_9_11",
-            distances: [5, 7, 9, 11]
+            distances: [5, 7, 9, 11],
+            decoders: ["O+"]
           }
         },
         {
+          id: "stage_all",
           label: "Stage Breakdown (All Families)",
           props: {
             view: "stage_breakdown",
             preset: "all_families",
-            code: "all_families"
+            code: "all_families",
+            decoders: ["O+"]
           }
         }
       ];
 
-      var STIM3D_PRESETS = [
-        {
-          label: "[B] Monolithic DEM (Coupled X/Z)",
-          props: { mode: "monolithic", pivotStep: 6 }
-        },
-        {
-          label: "[G] Gari Gauge Elimination (Pivots + Fill-In)",
-          props: { mode: "gari", pivotStep: 6 }
-        },
-        {
-          label: "[M] / [O] Multi-Pass DEM Shattering (Zero Fill-In)",
-          props: { mode: "shattered", pivotStep: 6 }
-        }
-      ];
+      var extraPresets = [];
+      if (Array.isArray(ds.extra_presets)) {
+        extraPresets = extraPresets.concat(ds.extra_presets);
+      }
+      if (Array.isArray(window.TESSERACT_INTERNAL_PRESETS)) {
+        extraPresets = extraPresets.concat(window.TESSERACT_INTERNAL_PRESETS);
+      }
 
-      var BP_OSD_PRESETS = [
-        {
-          label: "Interactive BP-OSD-CS + ISD Pipeline",
-          props: {}
+      var rawPresets = BASE_PRESETS.slice(0, 8).concat(extraPresets, BASE_PRESETS.slice(8));
+      var seenPresetIds = {};
+      function presetHasData(item) {
+        if (!item || !item.props || seenPresetIds[item.id]) return false;
+        var p = item.props;
+        var v = p.view || "tradeoff";
+        if (v === "cc_scaling") {
+          return Object.keys(availableCodes).some(function (t) { return t.indexOf("cc_d") === 0; });
         }
-      ];
+        if (v === "bb_psweep") {
+          var target = p.code || "bb_d6";
+          return Boolean(psweepCodes[target]);
+        }
+        if (v === "stage_breakdown") {
+          return hasStageTelemetry;
+        }
+        if (Array.isArray(p.codes) && p.codes.length > 0) {
+          return p.codes.some(function (c) { return Boolean(availableCodes[c] || psweepCodes[c]); });
+        }
+        return true;
+      }
 
-      var CASCADE_PRESETS = [
-        {
-          label: "3-Stage Hybrid Routing Funnel (p = 0.001 default)",
-          props: {}
+      var PLOT_PRESETS = [];
+      rawPresets.forEach(function (item) {
+        if (presetHasData(item)) {
+          seenPresetIds[item.id] = true;
+          PLOT_PRESETS.push(item);
         }
-      ];
+      });
+      if (PLOT_PRESETS.length === 0) {
+        PLOT_PRESETS = BASE_PRESETS.slice();
+      }
 
       var mountEl = document.getElementById("main-mount");
-      var topNavEl = document.getElementById("top-nav-tabs");
-      var subBarLabelEl = document.getElementById("sub-bar-label");
       var presetTabsEl = document.getElementById("preset-tabs");
-
-      var activeViz = "viz_plot";
+      var copyBtnEl = document.getElementById("copy-link-btn");
       var activeCtrl = null;
+      var presetButtons = [];
+      var currentShareUrl = window.location.href;
 
-      function cleanupCurrent() {
+      function normalizeCodeToken(tok, view) {
+        var raw = String(tok || "").trim();
+        var s = raw.toLowerCase();
+        if (!s) return "";
+        if (ds.view_configs && ds.view_configs.tag_aliases && ds.view_configs.tag_aliases[s]) {
+          return ds.view_configs.tag_aliases[s];
+        }
+        if (s === "gross" || s === "bb12" || s === "bb_12" || s === "bb_d12" || s === "bb_d12_gross") {
+          return view === "bb_psweep" ? "bb_d12_gross" : "bb_d12_gross_p0.004";
+        }
+        if (s === "bb6" || s === "bb_6" || s === "bb_d6") return "bb_d6";
+        if (s === "mitten" || s === "mitten10" || s === "mitten_10") return "mitten_d10";
+        var mCc = s.match(/^cc_?d?(\d+)$/);
+        if (mCc) return "cc_d" + mCc[1];
+        return raw;
+      }
+
+      function parseUrlProps() {
+        var qs = new URLSearchParams(window.location.search);
+        if (Array.from(qs.keys()).length === 0) {
+          return { props: Object.assign({}, PLOT_PRESETS[0].props), presetIdx: 0 };
+        }
+        var presetParam = qs.get("preset");
+        var base = {};
+        var presetIdx = -1;
+        if (presetParam) {
+          for (var i = 0; i < PLOT_PRESETS.length; i++) {
+            if (PLOT_PRESETS[i].id === presetParam || (PLOT_PRESETS[i].props.preset === presetParam)) {
+              base = Object.assign({}, PLOT_PRESETS[i].props);
+              presetIdx = i;
+              break;
+            }
+          }
+        }
+        var view = qs.get("view") || base.view || "tradeoff";
+        base.view = view;
+        var codesParam = qs.get("codes");
+        if (codesParam) {
+          base.codes = codesParam.split(",").map(function (t) {
+            return normalizeCodeToken(t, view);
+          }).filter(Boolean);
+          delete base.preset;
+          delete base.distances;
+        }
+        var distParam = qs.get("distances") || qs.get("d");
+        if (distParam && !codesParam) {
+          base.distances = distParam.split(",").map(function (n) { return parseInt(n, 10); }).filter(function (n) { return !isNaN(n); });
+          delete base.preset;
+        }
+        var codeParam = qs.get("code");
+        if (codeParam) {
+          base.code = normalizeCodeToken(codeParam, view);
+        }
+        var decParam = qs.get("decoders") || qs.get("dec");
+        if (decParam) {
+          base.decoders = decParam.split(",").map(function (d) { return d.trim().toUpperCase(); }).filter(Boolean);
+        }
+        var normParam = qs.get("norm");
+        if (normParam === "per_logical" || normParam === "block") {
+          base.norm = normParam;
+        }
+        var xParam = qs.get("x");
+        if (xParam === "log" || xParam === "linear") {
+          base.xScale = xParam;
+        }
+        return { props: base, presetIdx: presetIdx };
+      }
+
+      function updatePresetHighlights(state) {
+        presetButtons.forEach(function (entry) {
+          var pr = entry.item.props;
+          var match = (pr.view || "tradeoff") === state.view;
+          if (match && state.view === "tradeoff" && Array.isArray(pr.codes)) {
+            var activeInDs = pr.codes.filter(function (c) { return Boolean(availableCodes[c] || psweepCodes[c]); });
+            match = activeInDs.length === state.codes.length && activeInDs.every(function (c) { return state.codes.indexOf(c) !== -1; });
+          } else if (match && state.view === "bb_psweep") {
+            match = pr.code === state.code;
+          } else if (match && state.view === "stage_breakdown") {
+            match = (pr.code === "all_families") ? state.codes.indexOf("bb_d6") !== -1 : state.codes.indexOf("bb_d6") === -1;
+          } else if (match && pr.preset && state.preset) {
+            match = pr.preset === state.preset;
+          }
+          entry.btn.classList.toggle("active", match);
+        });
+      }
+
+      function syncUrlFromState(state) {
+        var qs = new URLSearchParams();
+        qs.set("view", state.view);
+        if (state.view === "bb_psweep" && state.code) {
+          qs.set("code", state.code);
+        } else if ((state.view === "tradeoff" || state.view === "stage_breakdown") && Array.isArray(state.codes) && state.codes.length > 0) {
+          qs.set("codes", state.codes.join(","));
+        }
+        if (state.view !== "stage_breakdown" && Array.isArray(state.decoders) && state.decoders.length > 0) {
+          qs.set("decoders", state.decoders.join(","));
+        }
+        if (state.norm && state.norm !== "block") {
+          qs.set("norm", state.norm);
+        }
+        if (state.view === "tradeoff" && state.x && state.x !== "log") {
+          qs.set("x", state.x);
+        }
+        var nextUrl = window.location.pathname + "?" + qs.toString();
+        currentShareUrl = window.location.href.split("?")[0].split("#")[0] + "?" + qs.toString();
+        try {
+          window.history.replaceState(null, "", nextUrl);
+        } catch (e) {}
+        updatePresetHighlights(state);
+      }
+
+      function mountBenchmark(props) {
         if (activeCtrl && typeof activeCtrl.cleanup === "function") {
           try { activeCtrl.cleanup(); } catch (e) {}
         }
         activeCtrl = null;
         mountEl.innerHTML = "";
-      }
-
-      function mountModule(vizName, props) {
-        cleanupCurrent();
-        var registry = window.TesseractViz || {};
-        var mountFn = registry[vizName];
-        if (!mountFn && vizName === "viz_plot" && window.TesseractPlotWidget) {
-          mountFn = window.TesseractPlotWidget.mount;
-        }
-        if (typeof mountFn === "function") {
-          activeCtrl = mountFn(mountEl, props || {});
-        } else {
-          mountEl.innerHTML = '<div style="padding:24px;color:#f87171;">Visualizer <code>' + vizName + '</code> not found in <code>window.TesseractViz</code>.</div>';
-        }
-      }
-
-      function renderSubPresets(vizName) {
-        presetTabsEl.innerHTML = "";
-        var list = [];
-        if (vizName === "viz_plot") {
-          subBarLabelEl.textContent = "Benchmark Plot Presets:";
-          list = PLOT_PRESETS;
-        } else if (vizName === "stim3d_shattering") {
-          subBarLabelEl.textContent = "3D DEM Mode Presets:";
-          list = STIM3D_PRESETS;
-        } else if (vizName === "bp_osd_isd_pipeline") {
-          subBarLabelEl.textContent = "BP-OSD Engine View:";
-          list = BP_OSD_PRESETS;
-        } else if (vizName === "cascade_funnel_explorer") {
-          subBarLabelEl.textContent = "Cascade Funnel View:";
-          list = CASCADE_PRESETS;
-        }
-
-        list.forEach(function (item, idx) {
-          var btn = document.createElement("button");
-          btn.className = "preset-btn" + (idx === 0 ? " active" : "");
-          btn.textContent = item.label;
-          btn.addEventListener("click", function () {
-            Array.from(presetTabsEl.children).forEach(function (c) { c.classList.remove("active"); });
-            btn.classList.add("active");
-            mountModule(vizName, item.props);
-          });
-          presetTabsEl.appendChild(btn);
+        var mountProps = Object.assign({}, props || {}, {
+          onStateChange: syncUrlFromState
         });
-
-        if (list.length > 0) {
-          mountModule(vizName, list[0].props);
+        if (window.TesseractPlotWidget && typeof window.TesseractPlotWidget.mount === "function") {
+          activeCtrl = window.TesseractPlotWidget.mount(mountEl, mountProps);
         } else {
-          mountModule(vizName, {});
+          mountEl.innerHTML = '<div style="padding:24px;color:#b91c1c;"><code>plot_widget.js</code> not loaded.</div>';
         }
       }
 
-      Array.from(topNavEl.querySelectorAll(".nav-tab-btn")).forEach(function (btn) {
+      PLOT_PRESETS.forEach(function (item) {
+        var btn = document.createElement("button");
+        btn.className = "preset-btn";
+        btn.textContent = item.label;
         btn.addEventListener("click", function () {
-          Array.from(topNavEl.querySelectorAll(".nav-tab-btn")).forEach(function (b) { b.classList.remove("active"); });
-          btn.classList.add("active");
-          activeViz = btn.getAttribute("data-viz");
-          renderSubPresets(activeViz);
+          mountBenchmark(item.props);
+          syncUrlFromState({
+            view: item.props.view || "tradeoff",
+            codes: item.props.codes || (item.props.distances ? item.props.distances.map(function (d) { return "cc_d" + d; }) : []),
+            decoders: item.props.decoders || [],
+            code: item.props.code || "bb_d6",
+            norm: item.props.norm || "block",
+            x: item.props.xScale || "log"
+          });
         });
+        presetTabsEl.appendChild(btn);
+        presetButtons.push({ item: item, btn: btn });
       });
 
-      renderSubPresets("viz_plot");
+      copyBtnEl.addEventListener("click", function () {
+        var url = currentShareUrl || window.location.href;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(function () {
+            copyBtnEl.textContent = "Link Copied!";
+            copyBtnEl.classList.add("copied");
+            setTimeout(function () {
+              copyBtnEl.textContent = "Copy Share Link";
+              copyBtnEl.classList.remove("copied");
+            }, 1800);
+          }).catch(function () {
+            window.prompt("Copy this parameterized link:", url);
+          });
+        } else {
+          window.prompt("Copy this parameterized link:", url);
+        }
+      });
+
+      var initial = parseUrlProps();
+      if (initial.presetIdx >= 0) {
+        presetButtons[initial.presetIdx].btn.classList.add("active");
+      }
+      mountBenchmark(initial.props);
     })();
   </script>
 </body>

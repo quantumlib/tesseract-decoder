@@ -89,7 +89,10 @@ class OsdPostProcessor {
       const std::vector<uint64_t>& detection_events,
       const std::vector<std::vector<int>>& hyperedge_observables,
       std::vector<size_t>* predicted_errors = nullptr,
-      const std::vector<LLR_INT>* custom_priors = nullptr);
+      const std::vector<LLR_INT>* custom_priors = nullptr,
+      size_t custom_col_cap = 0,
+      size_t* out_i_sat = nullptr,
+      size_t* out_corr_size = nullptr);
 
   const OsdProfile& profile() const { return profile_; }
   void reset_profile() { profile_ = OsdProfile(); }

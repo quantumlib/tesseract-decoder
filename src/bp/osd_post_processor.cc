@@ -54,9 +54,14 @@ std::vector<uint8_t> OsdPostProcessor::process(
     const std::vector<uint64_t>& detection_events,
     const std::vector<std::vector<int>>& hyperedge_observables,
     std::vector<size_t>* predicted_errors,
-    const std::vector<LLR_INT>* custom_priors) {
+    const std::vector<LLR_INT>* custom_priors,
+    size_t custom_col_cap,
+    size_t* out_i_sat,
+    size_t* out_corr_size) {
   const auto t_call_start = ProfileClock::now();
   profile_.num_calls++;
+  if (out_i_sat != nullptr) *out_i_sat = 0;
+  if (out_corr_size != nullptr) *out_corr_size = 0;
   const size_t num_errors = graph_.num_vars, num_detectors = graph_.num_checks;
 
   size_t num_observables = 0;
@@ -198,10 +203,14 @@ std::vector<uint8_t> OsdPostProcessor::process(
   }
   profile_.t_residual += seconds_since(t_phase);
 
-  const size_t trunc_cols =
+  const size_t default_trunc_cols =
       (osd_truncation_factor_ > 0.0f)
           ? std::min(num_errors, static_cast<size_t>(num_detectors * osd_truncation_factor_))
           : num_errors;
+  const size_t trunc_cols =
+      (osd_col_truncation_ && custom_col_cap > 0)
+          ? std::min(default_trunc_cols, custom_col_cap)
+          : default_trunc_cols;
   const size_t max_osd_cols = osd_col_truncation_ ? trunc_cols : num_errors;
   profile_.sum_max_osd_cols += max_osd_cols;
 
@@ -222,8 +231,9 @@ std::vector<uint8_t> OsdPostProcessor::process(
 
   std::vector<size_t> working_cols;
   working_cols.reserve(max_osd_cols + v_interior_size);
+  std::vector<uint8_t> in_working;
   if (use_interior_pullin && trunc_cols < num_errors) {
-    std::vector<uint8_t> in_working(num_errors, 0);
+    in_working.assign(num_errors, 0);
     for (size_t i = 0; i < trunc_cols; ++i) {
       size_t v = sorted_cols[i];
       working_cols.push_back(v);
@@ -249,30 +259,20 @@ std::vector<uint8_t> OsdPostProcessor::process(
   } else {
     working_cols.assign(sorted_cols.begin(), sorted_cols.begin() + max_osd_cols);
   }
-  const size_t W_active =
+  size_t W = working_cols.size();
+  size_t W_active =
       (use_interior_pullin && trunc_cols < num_errors)
-          ? std::min(working_cols.size(), trunc_cols + v_interior_size)
-          : std::min(working_cols.size(), trunc_cols);
+          ? std::min(W, trunc_cols + v_interior_size)
+          : std::min(W, trunc_cols);
   profile_.t_sort += seconds_since(t_phase);
 
   t_phase = ProfileClock::now();
-  const size_t W = working_cols.size();
   const size_t eff_order =
       (osd_weight_ >= 2 && osd_order_ >= 30) ? (osd_order_ * 2) : osd_order_;
   const size_t max_wide_order = std::max<size_t>(eff_order, 120);
 
   stim::simd_bits<64> unpivoted_mask(det_bits);
   for (size_t d = 0; d < num_detectors; ++d) unpivoted_mask[d] = true;
-  std::vector<stim::simd_bits<64>> prebuilt_cols;
-  if (!osd_col_truncation_) {
-    prebuilt_cols.resize(W, stim::simd_bits<64>(det_bits));
-    for (size_t i = 0; i < W; ++i) {
-      size_t c = working_cols[i];
-      for (size_t e = graph_.var_edge_offsets[c]; e < graph_.var_edge_offsets[c + 1]; ++e) {
-        prebuilt_cols[i][graph_.var_edges[e]] = true;
-      }
-    }
-  }
   profile_.t_matrix_build += seconds_since(t_phase);
 
   t_phase = ProfileClock::now();
@@ -283,6 +283,7 @@ std::vector<uint8_t> OsdPostProcessor::process(
   pivot_det.reserve(std::min<size_t>(num_detectors, 512));
   std::vector<stim::simd_bits<64>> pivot_elim_vec;
   pivot_elim_vec.reserve(std::min<size_t>(num_detectors, 512));
+  std::vector<int32_t> det_to_piv_row(num_detectors, -1);
 
   std::vector<uint8_t> col_eliminated(W, 0);
   struct FreeCandidate {
@@ -298,17 +299,28 @@ std::vector<uint8_t> OsdPostProcessor::process(
     col_eliminated[i] = 1;
     cols_processed++;
     size_t c = working_cols[i];
-    if (!osd_col_truncation_) {
-      v = prebuilt_cols[i];
-    } else {
-      v.clear();
+    v.clear();
+    if (osd_early_exit_) {
       for (size_t e = graph_.var_edge_offsets[c]; e < graph_.var_edge_offsets[c + 1]; ++e) {
-        v[graph_.var_edges[e]] = true;
+        size_t d = graph_.var_edges[e];
+        int32_t q = det_to_piv_row[d];
+        if (q >= 0) {
+          v ^= pivot_elim_vec[q];
+        } else {
+          v[d] ^= true;
+        }
       }
-    }
-    for (size_t q = 0; q < num_solved; ++q) {
-      if (v[pivot_det[q]]) {
-        v ^= pivot_elim_vec[q];
+    } else {
+      stim::simd_bits<64> v_orig(det_bits);
+      for (size_t e = graph_.var_edge_offsets[c]; e < graph_.var_edge_offsets[c + 1]; ++e) {
+        size_t d = graph_.var_edges[e];
+        v_orig[d] = true;
+        if (unpivoted_mask[d]) v[d] = true;
+      }
+      for (size_t q = 0; q < num_solved; ++q) {
+        if (v_orig[pivot_det[q]]) {
+          v ^= pivot_elim_vec[q];
+        }
       }
     }
     size_t d_piv = SIZE_MAX;
@@ -320,19 +332,31 @@ std::vector<uint8_t> OsdPostProcessor::process(
       }
     }
     if (d_piv != SIZE_MAX) {
-      num_solved++;
+      const size_t piv_idx = num_solved++;
       unpivoted_mask[d_piv] = false;
+      det_to_piv_row[d_piv] = static_cast<int32_t>(piv_idx);
       pivot_det.push_back(d_piv);
       row_to_basis_col.push_back(c);
       v[d_piv] = false;
       if (S_res[d_piv]) {
         S_res ^= v;
       }
+      for (size_t q = 0; q < piv_idx; ++q) {
+        if (pivot_elim_vec[q][d_piv]) {
+          pivot_elim_vec[q] ^= v;
+        }
+      }
+      v[d_piv] = true;
       pivot_elim_vec.push_back(v);
     } else if (record_free && osd_weight_ > 0) {
       std::vector<size_t> rows;
-      for (size_t q = 0; q < num_solved; ++q) {
-        if (v[pivot_det[q]]) rows.push_back(q);
+      for (size_t w = 0; w < det_words; ++w) {
+        uint64_t word = v.u64[w];
+        while (word != 0) {
+          size_t d = (w << 6) + __builtin_ctzll(word);
+          rows.push_back(static_cast<size_t>(det_to_piv_row[d]));
+          word &= word - 1;
+        }
       }
       free_candidates.push_back({i, std::move(rows)});
     }
@@ -346,14 +370,38 @@ std::vector<uint8_t> OsdPostProcessor::process(
     eliminate_col(i, true);
     i_sat = i + 1;
   }
-  if (osd_weight_ > 0) {
-    if (use_interior_pullin) {
-      for (size_t i = i_sat; i < W_active; ++i) {
-        if (in_V_interior[working_cols[i]]) {
-          eliminate_col(i, true);
-        }
+  if (num_solved < num_detectors &&
+      !is_residual_syndrome_satisfied(S_res, unpivoted_mask, det_words) &&
+      max_osd_cols < default_trunc_cols) {
+    if (in_working.empty()) {
+      in_working.assign(num_errors, 0);
+      for (size_t v_col : working_cols) in_working[v_col] = 1;
+    }
+    if (osd_partial_sort_ && default_trunc_cols < num_errors) {
+      std::nth_element(sorted_cols.begin() + max_osd_cols,
+                       sorted_cols.begin() + default_trunc_cols, sorted_cols.end(), cmp);
+    }
+    std::sort(sorted_cols.begin() + max_osd_cols, sorted_cols.begin() + default_trunc_cols, cmp);
+    for (size_t i = max_osd_cols; i < default_trunc_cols; ++i) {
+      size_t v_col = sorted_cols[i];
+      if (!in_working[v_col]) {
+        working_cols.push_back(v_col);
+        in_working[v_col] = 1;
       }
     }
+    W = working_cols.size();
+    W_active = W;
+    col_eliminated.resize(W, 0);
+    for (size_t i = i_sat; i < W_active && num_solved < num_detectors &&
+                           !is_residual_syndrome_satisfied(S_res, unpivoted_mask, det_words);
+         ++i) {
+      eliminate_col(i, true);
+      i_sat = i + 1;
+    }
+  }
+  if (out_i_sat != nullptr) *out_i_sat = i_sat;
+
+  if (osd_weight_ > 0) {
     size_t local_osd0_faults = 0;
     double local_osd0_weight = 0.0;
     for (size_t c = 0; c < num_errors; ++c) {
@@ -375,11 +423,27 @@ std::vector<uint8_t> OsdPostProcessor::process(
       }
     }
     if (local_osd0_faults >= 3 || local_osd0_weight >= 15.0) {
-      active_free_cap = std::max<size_t>(eff_order, std::min<size_t>(eff_order * 2, 120));
+      active_free_cap =
+          std::max<size_t>((num_observables > 0) ? 80 : eff_order, std::min<size_t>(eff_order * 2, 120));
     }
     const size_t elim_free_limit =
         (active_free_cap > eff_order) ? std::min<size_t>(active_free_cap * 2, max_wide_order)
                                       : eff_order;
+
+    if (use_interior_pullin) {
+      size_t last_int_ehard = i_sat;
+      for (size_t i = i_sat; i < W_active; ++i) {
+        if (in_V_interior[working_cols[i]] && e_hard[working_cols[i]]) last_int_ehard = i + 1;
+      }
+      size_t int_free = 0;
+      for (size_t i = i_sat; i < W_active; ++i) {
+        if (!in_V_interior[working_cols[i]] || col_eliminated[i]) continue;
+        if (i >= last_int_ehard && int_free >= elim_free_limit) break;
+        size_t prev_fc = free_candidates.size();
+        eliminate_col(i, true);
+        if (free_candidates.size() > prev_fc) int_free++;
+      }
+    }
     for (size_t i = i_sat; i < W_active; ++i) {
       if (col_eliminated[i]) continue;
       if ((cols_processed - num_solved) >= elim_free_limit) break;
@@ -388,11 +452,13 @@ std::vector<uint8_t> OsdPostProcessor::process(
   }
   const size_t num_solved_active = num_solved;
   if (!osd_early_exit_) {
+    stim::simd_bits<64> S_res_saved = S_res;
     for (size_t i = 0; i < W; ++i) {
       if (!col_eliminated[i]) {
         eliminate_col(i, false);
       }
     }
+    S_res = S_res_saved;
   }
 
   profile_.t_elimination += seconds_since(t_phase);
@@ -657,13 +723,19 @@ std::vector<uint8_t> OsdPostProcessor::process(
 
   stim::simd_bits<64> S_best = S_solved;
   std::vector<uint8_t> e_corr_best(num_errors, 0);
+  size_t corr_size = 0;
   for (size_t k : best_free_indices) {
     S_best ^= F_columns[k];
     e_corr_best[working_cols[free_cols[k]]] = 1;
+    corr_size++;
   }
   for (size_t r = 0; r < num_solved; ++r) {
-    if (S_best[r]) e_corr_best[row_to_basis_col[r]] = 1;
+    if (S_best[r]) {
+      e_corr_best[row_to_basis_col[r]] = 1;
+      corr_size++;
+    }
   }
+  if (out_corr_size != nullptr) *out_corr_size = corr_size;
 
   if (predicted_errors != nullptr) predicted_errors->clear();
   std::vector<uint8_t> obs_result(num_observables, 0);

@@ -32,16 +32,6 @@ double compute_error_set_weight(const TannerGraph& graph,
   return w;
 }
 
-uint64_t isd_order_seed(uint32_t first_det, size_t K, size_t order) {
-  uint64_t z = 0x9E3779B97F4A7C15ULL ^ (static_cast<uint64_t>(first_det) << 20) ^
-               (static_cast<uint64_t>(K) << 1) ^
-               (static_cast<uint64_t>(order) * 0xD1B54A32D192ED03ULL);
-  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-  z ^= z >> 31;
-  return z == 0 ? 1 : z;
-}
-
 }  // namespace
 
 TesseractBpDecoder::TesseractBpDecoder(const stim::DetectorErrorModel& dem, const BPParams& params)
@@ -255,9 +245,7 @@ tesseract_decoder::common::Symptom TesseractBpDecoder::variable_symptom(size_t v
 
 std::shared_ptr<OsdPostProcessor> TesseractBpDecoder::create_osd_post_processor(
     size_t osd_order, size_t osd_weight) const {
-  const size_t eff_order = params_.osd_alpha_isd ? osd_order : 0;
-  const size_t eff_weight = params_.osd_alpha_isd ? osd_weight : 0;
-  return std::make_shared<OsdPostProcessor>(graph_, eff_order, eff_weight,
+  return std::make_shared<OsdPostProcessor>(graph_, osd_order, osd_weight,
                                             params_.osd_truncation_factor, params_.osd_early_exit,
                                             params_.osd_col_truncation, params_.osd_partial_sort);
 }
@@ -268,10 +256,6 @@ std::shared_ptr<OsdPostProcessor> TesseractBpDecoder::create_post_processor() co
   }
   size_t order = static_cast<size_t>(params_.osd_order);
   size_t weight = static_cast<size_t>(std::max(0, params_.osd_weight));
-  if (!params_.osd_alpha_isd) {
-    order = 0;
-    weight = 0;
-  }
   return create_osd_post_processor(order, weight);
 }
 
@@ -437,16 +421,21 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
         const auto* shot_priors = get_shot_dense_priors(shot);
         std::vector<size_t> best_errs;
         std::vector<size_t> cand_errs;
+        size_t first_i_sat = 0;
         std::vector<uint8_t> best_obs = post_processor->process(
-            s_res.bp_res, unconv_post_final, evs, hyperedge_observables_, &best_errs, shot_priors);
+            s_res.bp_res, unconv_post_final, evs, hyperedge_observables_, &best_errs, shot_priors,
+            /*custom_col_cap=*/0, &first_i_sat);
         double best_w = compute_error_set_weight(graph_, shot_priors, best_errs);
         candidates.push_back({best_obs, best_w});
+        const size_t adaptive_col_cap =
+            (first_i_sat > 0) ? std::max<size_t>(128, 4 * first_i_sat) : 0;
 
         auto try_sparse_seed = [&](const std::vector<LLR_INT>& post_seed) {
           if (post_seed.empty()) return;
           cand_errs.clear();
           std::vector<uint8_t> cand_obs = post_processor->process(
-              s_res.bp_res, post_seed, evs, hyperedge_observables_, &cand_errs, shot_priors);
+              s_res.bp_res, post_seed, evs, hyperedge_observables_, &cand_errs, shot_priors,
+              adaptive_col_cap);
           double w = compute_error_set_weight(graph_, shot_priors, cand_errs);
           candidates.push_back({cand_obs, w});
           if (w + 1e-5 < best_w) {
@@ -460,23 +449,6 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
           if (params_.osd_min_syndrome_snapshot && !unconv_post_tstar.empty() &&
               unconv_post_tstar != unconv_post_final) {
             try_sparse_seed(unconv_post_tstar);
-          }
-          if (params_.osd_alpha_isd && best_errs.size() >= 3 && graph_.num_checks > 24) {
-            const std::vector<LLR_INT>& base_post =
-                (!params_.osd_min_syndrome_snapshot || unconv_post_tstar.empty())
-                    ? unconv_post_final
-                    : unconv_post_tstar;
-            const std::vector<LLR_INT>& p_vec = shot_priors ? *shot_priors : graph_.priors;
-            std::vector<LLR_INT> isd_post(num_vars);
-            for (double alpha : {0.35, 0.65}) {
-              if (best_errs.size() < 3) break;
-              const double one_minus_alpha = 1.0 - alpha;
-              for (size_t v = 0; v < num_vars; ++v) {
-                isd_post[v] = static_cast<LLR_INT>(
-                    std::lround(one_minus_alpha * base_post[v] + alpha * p_vec[v]));
-              }
-              try_sparse_seed(isd_post);
-            }
           }
         }
 
@@ -523,6 +495,7 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
   std::vector<size_t> current_shot_indices;
   alignas(64) std::vector<LLR_INT> posteriors_flat(num_vars * batch_stride);
   alignas(64) std::vector<LLR_INT> tstar_posteriors_flat(num_vars * batch_stride);
+  alignas(64) std::vector<LLR_INT> min_posteriors_flat(num_vars * batch_stride);
   alignas(64) std::vector<LLR_INT> custom_priors_flat(num_vars * batch_stride);
   std::vector<LLR_INT> shot_posteriors(num_vars);
 
@@ -541,6 +514,7 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
     size_t real_shot_idx;
     std::vector<LLR_INT> posteriors;
     std::vector<LLR_INT> tstar_posteriors;
+    std::vector<LLR_INT> min_posteriors;
     std::vector<LLR_INT> check_to_var_messages;
   };
   std::vector<SurvivorBpState> survivor_states;
@@ -551,10 +525,13 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
     std::vector<LLR_INT> post_final;
     BPResult tstar_res{false, 0, 0};
     std::vector<LLR_INT> post_tstar;
+    std::vector<LLR_INT> post_min;
     BPResult r1_res{false, 0, 0};
     std::vector<LLR_INT> post_r1;
+    std::vector<LLR_INT> post_r1_min;
     BPResult r2_res{false, 0, 0};
     std::vector<LLR_INT> post_r2;
+    std::vector<LLR_INT> post_r2_min;
     bool retired = false;
   };
   std::vector<UnconvergedShotState> still_unconv;
@@ -620,10 +597,13 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
       uc.post_final[v] = posteriors_flat[v * batch_stride + lane_b];
     }
     if (has_tstar) {
-      uc.tstar_res = bp_res;
+      uc.tstar_res = BPResult{false, bp_res.num_iters, bp_res.unsat_checks};
       uc.post_tstar.resize(num_vars);
+      uc.post_min.resize(num_vars);
       for (size_t v = 0; v < num_vars; ++v) {
-        uc.post_tstar[v] = tstar_posteriors_flat[v * batch_stride + lane_b];
+        const size_t idx = v * batch_stride + lane_b;
+        uc.post_tstar[v] = tstar_posteriors_flat[idx];
+        uc.post_min[v] = min_posteriors_flat[idx];
       }
     }
     profile_.t_deinterleave += seconds_since(t_deint_start);
@@ -687,7 +667,8 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
           params_.random_seed, priors_flat_ptr, 0,
           track_stage1_tstar ? &tstar_posteriors_flat : nullptr,
           params_.bp_serial_schedule, params_.bp_simd_batch,
-          0, params_.bp_compaction);
+          0, params_.bp_compaction,
+          track_stage1_tstar ? &min_posteriors_flat : nullptr);
       profile_.t_bp += seconds_since(t_bp_start);
       profile_.num_decode_calls++;
 
@@ -704,8 +685,11 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
           }
           if (track_stage1_tstar) {
             st.tstar_posteriors.resize(num_vars);
+            st.min_posteriors.resize(num_vars);
             for (size_t v = 0; v < num_vars; ++v) {
-              st.tstar_posteriors[v] = tstar_posteriors_flat[v * batch_stride + b];
+              const size_t idx = v * batch_stride + b;
+              st.tstar_posteriors[v] = tstar_posteriors_flat[idx];
+              st.min_posteriors[v] = min_posteriors_flat[idx];
             }
           }
           st.check_to_var_messages.resize(graph_.num_edges);
@@ -746,18 +730,20 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
       const bool track_stage2_tstar = enable_unconv_osd && params_.osd_min_syndrome_snapshot;
       for (size_t v = 0; v < num_vars; ++v) {
         for (size_t b = 0; b < actual_size; ++b) {
-          posteriors_flat[v * batch_stride + b] =
-              survivor_states[current_survivor_state_indices[b]].posteriors[v];
-          if (track_stage2_tstar &&
-              !survivor_states[current_survivor_state_indices[b]].tstar_posteriors.empty()) {
-            tstar_posteriors_flat[v * batch_stride + b] =
-                survivor_states[current_survivor_state_indices[b]].tstar_posteriors[v];
+          const auto& surv = survivor_states[current_survivor_state_indices[b]];
+          const size_t idx = v * batch_stride + b;
+          posteriors_flat[idx] = surv.posteriors[v];
+          if (track_stage2_tstar && !surv.tstar_posteriors.empty()) {
+            tstar_posteriors_flat[idx] = surv.tstar_posteriors[v];
+            min_posteriors_flat[idx] = surv.min_posteriors[v];
           }
         }
         for (size_t b = actual_size; b < batch_stride; ++b) {
-          posteriors_flat[v * batch_stride + b] = graph_.priors[v];
+          const size_t idx = v * batch_stride + b;
+          posteriors_flat[idx] = graph_.priors[v];
           if (track_stage2_tstar) {
-            tstar_posteriors_flat[v * batch_stride + b] = graph_.priors[v];
+            tstar_posteriors_flat[idx] = graph_.priors[v];
+            min_posteriors_flat[idx] = graph_.priors[v];
           }
         }
       }
@@ -777,7 +763,8 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
           params_.random_seed, priors_flat_ptr, 0,
           track_stage2_tstar ? &tstar_posteriors_flat : nullptr,
           params_.bp_serial_schedule, params_.bp_simd_batch,
-          stage1_iters, true);
+          stage1_iters, true,
+          track_stage2_tstar ? &min_posteriors_flat : nullptr);
       profile_.t_bp += seconds_since(t_bp_start);
       profile_.num_decode_calls++;
 
@@ -819,7 +806,7 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
       std::vector<size_t> leg_indices;
       leg_indices.reserve(still_unconv.size());
       for (size_t idx = 0; idx < still_unconv.size(); ++idx) {
-        if (still_unconv[idx].retired) continue;
+        if (still_unconv[idx].retired || still_unconv[idx].bp_res.converged) continue;
         leg_indices.push_back(idx);
       }
 
@@ -845,7 +832,9 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
               spec.norm_factor, params_.stop_at_convergence, /*random_schedule=*/true,
               params_.random_seed ^ spec.seed_xor, priors_flat_ptr, spec.damping_num,
               params_.osd_min_syndrome_snapshot ? &tstar_posteriors_flat : nullptr,
-              params_.bp_serial_schedule, params_.bp_simd_batch);
+              params_.bp_serial_schedule, params_.bp_simd_batch,
+              0, true,
+              params_.osd_min_syndrome_snapshot ? &min_posteriors_flat : nullptr);
           profile_.t_bp += seconds_since(t_bp_start);
           profile_.num_decode_calls++;
 
@@ -862,10 +851,14 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
             const auto t_deint_start = ProfileClock::now();
             BPResult& dst_res = (spec.leg_id == 1) ? uc.r1_res : uc.r2_res;
             std::vector<LLR_INT>& dst_post = (spec.leg_id == 1) ? uc.post_r1 : uc.post_r2;
+            std::vector<LLR_INT>& dst_min = (spec.leg_id == 1) ? uc.post_r1_min : uc.post_r2_min;
             dst_res = r_results[b];
             dst_post.resize(num_vars);
+            if (params_.osd_min_syndrome_snapshot) dst_min.resize(num_vars);
             for (size_t v = 0; v < num_vars; ++v) {
-              dst_post[v] = src_flat[v * batch_stride + b];
+              const size_t idx = v * batch_stride + b;
+              dst_post[v] = src_flat[idx];
+              if (params_.osd_min_syndrome_snapshot) dst_min[v] = min_posteriors_flat[idx];
             }
             profile_.t_deinterleave += seconds_since(t_deint_start);
           }
@@ -907,80 +900,98 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
     std::vector<CandidateSolution> candidates;
     candidates.reserve(8);
 
+    auto build_traj_env = [&](const std::vector<LLR_INT>& ref_post,
+                              const std::vector<LLR_INT>& mn_post,
+                              std::vector<LLR_INT>& out_post) {
+      out_post.resize(num_vars);
+      for (size_t v = 0; v < num_vars; ++v) {
+        const LLR_INT ts = ref_post[v];
+        const LLR_INT mn = std::min(ts, mn_post[v]);
+        if (ts >= 0) {
+          out_post[v] = (mn < 0) ? std::clamp<LLR_INT>(255 + (mn >> 6), 0, 255)
+                                 : (256 + mn + (ts >> 5));
+        } else {
+          out_post[v] = -std::clamp<LLR_INT>(1 + ((-ts) >> 5), 1, 255);
+        }
+      }
+    };
+
+    const bool has_tstar = (params_.osd_min_syndrome_snapshot && !uc.post_tstar.empty());
+    const bool has_traj = (has_tstar && !uc.post_min.empty());
+
     best_errs.clear();
+    size_t first_i_sat = 0;
+    size_t best_corr_size = 0;
+    const std::vector<LLR_INT>& primary_seed = has_tstar ? uc.post_tstar : uc.post_final;
+    const BPResult& primary_res = has_tstar ? uc.tstar_res : uc.bp_res;
     std::vector<uint8_t> best_obs = post_processor->process(
-        uc.bp_res, uc.post_final, dets, hyperedge_observables_, &best_errs, shot_priors);
+        primary_res, primary_seed, dets, hyperedge_observables_, &best_errs, shot_priors,
+        /*custom_col_cap=*/0, &first_i_sat, &best_corr_size);
     double best_w = compute_error_set_weight(graph_, shot_priors, best_errs);
     candidates.push_back({best_obs, best_w});
+    const size_t adaptive_col_cap =
+        (first_i_sat > 0) ? std::max<size_t>(128, 4 * first_i_sat) : 0;
+
+    const bool enable_seed_pruning = params_.osd_col_truncation && params_.osd_partial_sort;
+    bool seed_agreed = false;
+    auto should_prune_relay = [&]() {
+      return enable_seed_pruning &&
+             (best_errs.size() <= 2 || (seed_agreed && best_corr_size <= 1));
+    };
 
     auto try_seed = [&](const BPResult& res, const std::vector<LLR_INT>& post_seed) {
       if (post_seed.empty()) return;
       cand_errs.clear();
+      size_t cand_corr_size = 0;
       std::vector<uint8_t> cand_obs = post_processor->process(
-          res, post_seed, dets, hyperedge_observables_, &cand_errs, shot_priors);
+          res, post_seed, dets, hyperedge_observables_, &cand_errs, shot_priors,
+          adaptive_col_cap, /*out_i_sat=*/nullptr, &cand_corr_size);
       double w = compute_error_set_weight(graph_, shot_priors, cand_errs);
       candidates.push_back({cand_obs, w});
-      if (w + 1e-5 < best_w) {
+      if (cand_errs == best_errs) {
+        seed_agreed = true;
+        best_corr_size = std::min(best_corr_size, cand_corr_size);
+      } else if (w + 1e-5 < best_w) {
         best_w = w;
         best_obs = std::move(cand_obs);
         best_errs = std::move(cand_errs);
+        best_corr_size = cand_corr_size;
+        seed_agreed = false;
       }
     };
 
-    if (params_.osd_min_syndrome_snapshot && !uc.post_tstar.empty() &&
-        uc.post_tstar != uc.post_final) {
-      try_seed(uc.tstar_res, uc.post_tstar);
-    }
-    if (params_.osd_relay_legs) {
-      try_seed(uc.r1_res, uc.post_r1);
-      try_seed(uc.r2_res, uc.post_r2);
-    }
-
-    if (params_.osd_alpha_isd && best_errs.size() >= 3 && graph_.num_checks > 24 &&
-        (num_obs > 0 || best_errs.size() >= 4)) {
-      const std::vector<LLR_INT>& base_post =
-          (!params_.osd_min_syndrome_snapshot || uc.post_tstar.empty())
-              ? uc.post_final
-              : uc.post_tstar;
-      const BPResult& base_res =
-          (!params_.osd_min_syndrome_snapshot || uc.post_tstar.empty()) ? uc.bp_res : uc.tstar_res;
-      const std::vector<LLR_INT>& p_vec = shot_priors ? *shot_priors : graph_.priors;
-      std::vector<LLR_INT> isd_post(num_vars);
-
-      // Order A (alpha = 0.35) & Order B (alpha = 0.65): Prior-blended orderings
-      for (double alpha : {0.35, 0.65}) {
-        if (best_errs.size() < 3) break;
-        const double one_minus_alpha = 1.0 - alpha;
-        for (size_t v = 0; v < num_vars; ++v) {
-          isd_post[v] = static_cast<LLR_INT>(
-              std::lround(one_minus_alpha * base_post[v] + alpha * p_vec[v]));
-        }
-        try_seed(base_res, isd_post);
+    if (!enable_seed_pruning || (best_errs.size() > 1 && (num_obs > 0 || best_errs.size() >= 3))) {
+      if (has_tstar && uc.post_final != uc.post_tstar) {
+        try_seed(uc.bp_res, uc.post_final);
       }
-
-      // Orders C, D, E: Deterministic SplitMix64 hash perturbations (+- 2.5 LLR units)
-      const uint32_t first_det = dets.empty() ? 0u : static_cast<uint32_t>(dets[0]);
-      const size_t K = dets.size();
-      for (size_t order = 1; order <= 3; ++order) {
-        if (best_errs.size() < 3) break;
-        const uint64_t seed = isd_order_seed(first_det, K, order) ^
-                              ((params_.random_seed > (1ULL << 32)) ? params_.random_seed : 0ULL);
-        for (size_t v = 0; v < num_vars; ++v) {
-          uint64_t h = seed ^ (static_cast<uint64_t>(v) * 0x9E3779B97F4A7C15ULL);
-          h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ULL;
-          h = (h ^ (h >> 27)) * 0x94D049BB133111EBULL;
-          h ^= h >> 31;
-          const int32_t noise = static_cast<int32_t>(h % 4096) - 2048;
-          isd_post[v] = base_post[v] + noise;
+      if (has_traj && !should_prune_relay()) {
+        std::vector<LLR_INT> traj_env_post;
+        build_traj_env(uc.post_tstar, uc.post_min, traj_env_post);
+        try_seed(uc.tstar_res, traj_env_post);
+        if (!should_prune_relay() && uc.post_min != uc.post_tstar && uc.post_min != uc.post_final) {
+          try_seed(uc.tstar_res, uc.post_min);
         }
-        try_seed(base_res, isd_post);
+      }
+      if (params_.osd_relay_legs && !should_prune_relay()) {
+        try_seed(uc.r1_res, uc.post_r1);
+        if (!should_prune_relay() && num_obs > 0 && best_errs.size() >= 3 &&
+            !uc.post_r1_min.empty() && uc.post_r1_min != uc.post_r1) {
+          try_seed(uc.r1_res, uc.post_r1_min);
+        }
+        if (!should_prune_relay()) {
+          try_seed(uc.r2_res, uc.post_r2);
+          if (!should_prune_relay() && num_obs > 0 && best_errs.size() >= 3 &&
+              !uc.post_r2_min.empty() && uc.post_r2_min != uc.post_r2) {
+            try_seed(uc.r2_res, uc.post_r2_min);
+          }
+        }
       }
     }
 
     const size_t total_valid_candidates = candidates.size();
     bool low_confidence = false;
     if (total_valid_candidates < 2) {
-      low_confidence = true;
+      low_confidence = !should_prune_relay();
     } else {
       size_t agree_count = 0;
       double min_diff_w = std::numeric_limits<double>::infinity();

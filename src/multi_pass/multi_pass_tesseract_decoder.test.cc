@@ -362,6 +362,20 @@ TEST(MultiPassTesseractDecoderTest, CausalReweightUsesSafeCapAndReportsFinalPass
   EXPECT_GT(result.total_cost, 0);
 }
 
+TEST(MultiPassTesseractDecoderTest, AllComponentsCostIncludesEarlierPassComponents) {
+  MultiPassTesseractDecoder decoder(make_multi_pass_config(correlated_dem()));
+  DecodeResult result = decoder.decode_result({0, 1});
+
+  // Component 0 merges the bridge (0.1) and source-only (0.01) D0 symptoms. It runs only in
+  // pass 1, so total_cost omits it while last_all_components_cost() includes it.
+  double source_probability = 0.1 * (1 - 0.01) + 0.01 * (1 - 0.1);
+  double source_cost = -std::log(source_probability / (1 - source_probability));
+  EXPECT_NEAR(decoder.last_all_components_cost(), source_cost + result.total_cost, 1e-9);
+
+  EXPECT_TRUE(decoder.decode_result({}).predictions.empty());
+  EXPECT_DOUBLE_EQ(decoder.last_all_components_cost(), 0);
+}
+
 TEST(MultiPassTesseractDecoderTest, RepeatedSparseShotsDoNotInheritState) {
   TesseractConfig config;
   config.sparsify_errors = true;

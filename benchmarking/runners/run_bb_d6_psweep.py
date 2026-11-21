@@ -7,8 +7,8 @@ on SI1000 circuits:
 
 Includes all 7 decoders:
   [O] Tesseract-BP-OSD
-  [C] Tesseract-Cascade ([O] + --tesseract-fallback)
-  [M] Multi-Pass Tesseract (--dem <mp.dem> --multipass --num-passes 2 --beam 8 --beam-climbing --no-revisit-dets --pqlimit 100000)
+  [O+] Tesseract BP-OSD+ ([O] + --bposd-plus)
+  [M] Multi-Pass Tesseract (--dem <mp.dem> --multipass --num-passes 2 --beam 20 --beam-climbing --no-revisit-dets --pqlimit 1000000 --num-det-orders 21 --det-order-index --det-order-seed 2384753)
   [G] Gari (--dem <gari.dem> --detector-orders <gari_ord.json> --beam 5 --beam-climbing --no-revisit-dets --pqlimit 1000000)
   [B] Baseline Tesseract (--beam 20 --beam-climbing --no-revisit-dets --num-det-orders 16 --pqlimit 200000)
   [R] Relay-BP (RelayDecoderF32(gamma0=0.1, pre_iter=80, num_sets=5, set_max_iter=60, gamma_dist_interval=(-0.24, 0.66), stop_nconv=1))
@@ -78,7 +78,7 @@ SHOTS: Dict[str, Dict[float, int]] = {
         0.004: 20000,
         0.005: 20000,
     },
-    "[C]": {
+    "[O+]": {
         0.0001: 1000000,
         0.0005: 250000,
         0.001: 100000,
@@ -239,7 +239,7 @@ def enrich_stats_fields(rec: dict) -> dict:
     rec["time_per_shot"] = t_shot
     rec["time_per_shot_seconds"] = t_shot
     rec["time_per_round"] = t_round
-    if rec["decoder_code"] == "[C]":
+    if rec["decoder_code"] == "[O+]":
         rec.setdefault("stage3_decoder", "Tesseract (--fallback-det-beam, capped at beam 14)")
     return rec
 
@@ -433,10 +433,10 @@ def load_p001_records(commit: str) -> List[dict]:
                 "[G]",
                 "[M]",
                 "[O]",
-                "[C]",
+                "[O+]",
                 "[R]",
                 "[T]",
-            ):
+            ) and bc.is_canonical_m(r):
                 rec = copy.deepcopy(r)
                 rec["p"] = 0.001
                 enrich_stats_fields(rec)
@@ -506,7 +506,7 @@ def psweep_sort_key(r: dict):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--codes", default="O,C,M,G,B,R,T")
+    ap.add_argument("--codes", default="O,O+,M,G,B,R,T")
     ap.add_argument(
         "--p-values",
         default=",".join(f"{p:g}" for p in P_VALUES),
@@ -529,7 +529,7 @@ def main():
     args = ap.parse_args()
 
     commit = bc.git_commit()
-    codes = [f"[{c.strip().strip('[]')}]" for c in args.codes.split(",") if c.strip()]
+    codes = bc.parse_codes(args.codes)
     p_values = [float(x.strip()) for x in args.p_values.split(",") if x.strip()]
 
     ds = bc.load_dataset(DATA_OUT)
@@ -541,7 +541,7 @@ def main():
                 "Physical error rate (p) sweep for the Bivariate Bicycle [[72, 12, 6]] code "
                 "(d=6, r=6, q=144, k=12, SI1000 noise) across all 7 decoders: "
                 "[B] Baseline Tesseract, [G] Gari, [M] Multi-Pass Tesseract, "
-                "[O] Tesseract-BP-OSD, [C] Tesseract-Cascade, [R] Relay-BP, [T] Telescoping-BP."
+                "[O] Tesseract-BP-OSD, [O+] Tesseract BP-OSD+, [R] Relay-BP, [T] Telescoping-BP."
             ),
             "git_commit": commit,
             "ler_per_round_formula": bc.LER_FORMULA,
@@ -583,7 +583,7 @@ def main():
             if not shots:
                 continue
 
-            if code in ("[O]", "[C]", "[M]", "[G]", "[B]"):
+            if code in ("[O]", "[O+]", "[M]", "[G]", "[B]"):
                 extra: List[str] = []
                 if code == "[M]":
                     mp_dem = dem_dir / f"{p_tag}_mp.dem"

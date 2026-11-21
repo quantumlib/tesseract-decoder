@@ -538,6 +538,18 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
     const auto& dst_iters = component_decoders_[dst_c].decoder->last_shot_iters();
     const size_t tot_dets = total_detectors();
     const bool is_small_expander = (tot_dets <= 480 && num_obs > 1);
+    // Multi-observable qLDPC codes with 480 < dets <= 1500 (e.g., BB d10, Mitten d10)
+    // use a tighter Stage-1 escalation rule:
+    //  * lc0 == 0 && lc1 == 2 (pass-1 BP converged, pass-2 OSD confident) stays with
+    //    Stage 1, since Stage 2/3 rarely improves those shots.
+    //  * lc0 == 0 && lc1 == 0 with pass-2 BP needing >= kSlowPass2Iters iterations (or a
+    //    relay leg) correlates with elevated residual failure on moderate-size codes
+    //    (dets <= 1000), where BPOSDPlus recovers a substantial fraction; larger codes
+    //    (>1000 dets) catch their failures via lc1 == 1, so this branch is limited to
+    //    dets <= 1000.
+    const bool is_mid_qldpc = (num_obs > 1 && tot_dets > 480 && tot_dets <= 1500);
+    const bool flag_slow_pass2 = is_mid_qldpc && tot_dets <= 1000;
+    constexpr int kSlowPass2Iters = 5;
     for (size_t s = 0; s < num_shots; ++s) {
       const uint8_t lc0 = comp_lc_saved[src_c][s];
       const uint8_t lc1 = comp_lc_saved[dst_c][s];
@@ -547,7 +559,15 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
           (predicted_costs_batch != nullptr && s < predicted_costs_batch->size())
               ? (*predicted_costs_batch)[s]
               : 1e9;
-      if (lc1 == 1 || (tot_dets > 1500 && num_obs > 1 && lc0 == 1)) {
+      if (is_mid_qldpc) {
+        if (lc1 == 1) {
+          (*low_confidence_shots)[s] = 1;
+        } else if (lc0 > 0 && lc1 == 2) {
+          (*low_confidence_shots)[s] = 2;
+        } else if (flag_slow_pass2 && lc0 == 0 && lc1 == 0 && it1 >= kSlowPass2Iters) {
+          (*low_confidence_shots)[s] = 5;
+        }
+      } else if (lc1 == 1 || (tot_dets > 1500 && num_obs > 1 && lc0 == 1)) {
         (*low_confidence_shots)[s] = 1;
       } else if (num_obs > 1 && tot_dets > 1500 && tot_dets <= 6000 && (lc0 > 0 || lc1 > 0)) {
         (*low_confidence_shots)[s] = 2;

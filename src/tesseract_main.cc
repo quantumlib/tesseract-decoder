@@ -123,7 +123,7 @@ struct Args {
   bool profile = false;
   bool multipass_soft_reweight = true;
   std::string bp_mode_str = "full";
-  bool tesseract_fallback = false;
+  bool bposd_plus = false;
   int fallback_det_beam = 20;
   double fallback_margin = 1.0;
   std::string sinter_csv_out = "";
@@ -138,7 +138,6 @@ struct Args {
   bool osd_partial_sort = true;
   bool osd_min_syndrome_snapshot = true;
   bool osd_relay_legs = true;
-  bool osd_alpha_isd = true;
 
   bool has_observables() {
     return append_observables || !obs_in_fname.empty() || (sample_num_shots > 0);
@@ -850,22 +849,14 @@ int main(int argc, char* argv[]) {
       .help("Disable damped BP relay legs (R1, R2)")
       .flag()
       .action([&args](const std::string&) { args.osd_relay_legs = false; });
-  program.add_argument("--osd-alpha-isd")
-      .help("Enable prior-blended alpha-ISD seeds and higher-order OSD search (default: enabled)")
-      .flag()
-      .action([&args](const std::string&) { args.osd_alpha_isd = true; });
-  program.add_argument("--no-osd-alpha-isd")
-      .help("Disable prior-blended alpha-ISD seeds and force OSD-0")
-      .flag()
-      .action([&args](const std::string&) { args.osd_alpha_isd = false; });
   program.add_argument("--bp-mode")
       .help("BP execution mode: full or wavefront (default: full)")
       .default_value(std::string("full"))
       .store_into(args.bp_mode_str);
-  program.add_argument("--tesseract-fallback")
-      .help("Enable fallback to Monolithic Tesseract on low-confidence shots")
+  program.add_argument("--bposd-plus")
+      .help("Enable BPOSDPlus confidence-gated fallback to Tesseract")
       .flag()
-      .store_into(args.tesseract_fallback);
+      .store_into(args.bposd_plus);
   program.add_argument("--fallback-det-beam")
       .help("Beam size for Tesseract (default: 20)")
       .default_value(20)
@@ -918,7 +909,7 @@ int main(int argc, char* argv[]) {
   }
 
   static const std::set<std::string> kBpFlags = {
-      "--no-multipass", "--bp-simd-batch", "--no-bp-simd-batch", "--bp-compaction",
+      "--bp-simd-batch", "--no-bp-simd-batch", "--bp-compaction",
       "--no-bp-compaction", "--bp-merge-duplicates", "--no-bp-merge-duplicates",
       "--bp-serial", "--no-bp-serial", "--bp-schedule", "--bp-random-order",
       "--no-bp-random-order", "--random-schedule", "--bp-reweight", "--bp-soft-reweight",
@@ -926,10 +917,10 @@ int main(int argc, char* argv[]) {
       "--osd-early-exit", "--no-osd-early-exit", "--disable-osd-early-exit",
       "--osd-col-truncation", "--no-osd-col-truncation", "--osd-partial-sort",
       "--no-osd-partial-sort", "--osd-min-syndrome", "--no-osd-min-syndrome",
-      "--osd-relay", "--no-osd-relay", "--osd-alpha-isd", "--no-osd-alpha-isd",
+      "--osd-relay", "--no-osd-relay",
       "--max-iter", "--normalization-factor", "--osd-order", "--osd-weight", "--osd-w2-limit",
       "--osd-truncation-factor", "--fast", "--profile", "--batched", "--bp-mode",
-      "--tesseract-fallback", "--fallback-det-beam", "--fallback-margin", "--sinter-csv-out"};
+      "--bposd-plus", "--fallback-det-beam", "--fallback-margin", "--sinter-csv-out"};
   static const std::set<std::string> kAstarFlags = {
       "--beam", "--pqlimit", "--num-det-orders", "--det-order-bfs", "--det-order-index",
       "--det-order-coordinate", "--det-order-seed", "--detector-orders", "--det-penalty",
@@ -997,7 +988,6 @@ int main(int argc, char* argv[]) {
     params.osd_partial_sort = args.osd_partial_sort;
     params.osd_min_syndrome_snapshot = args.osd_min_syndrome_snapshot;
     params.osd_relay_legs = args.osd_relay_legs;
-    params.osd_alpha_isd = args.osd_alpha_isd;
 
     std::vector<std::unique_ptr<TesseractBpDecoder>> bp_decoders(args.num_threads);
     std::vector<std::unique_ptr<MultiPassBpDecoder>> mp_decoders(args.num_threads);
@@ -1031,7 +1021,7 @@ int main(int argc, char* argv[]) {
     std::vector<std::vector<uint8_t>> all_low_conf(num_batches);
     std::vector<std::vector<double>> all_pred_costs(num_batches);
     std::vector<double> batch_time_seconds(num_batches);
-    const bool deferred_cascade = (args.multipass && args.tesseract_fallback);
+    const bool deferred_bposd_plus = (args.multipass && args.bposd_plus);
 
     parallel_for_shots_in_order(
         num_batches, args.num_threads,
@@ -1047,7 +1037,7 @@ int main(int argc, char* argv[]) {
                 pps[thread_idx] = bp_decoders[thread_idx]->create_post_processor();
               }
             }
-            if (args.tesseract_fallback && !fallback_decoders[thread_idx]) {
+            if (args.bposd_plus && !fallback_decoders[thread_idx]) {
               TesseractConfig fb_cfg;
               fb_cfg.dem = dem;
               fb_cfg.det_beam = args.fallback_det_beam;
@@ -1076,15 +1066,15 @@ int main(int argc, char* argv[]) {
           if (args.multipass) {
             all_predictions[batch_idx] = mp_decoders[thread_idx]->decode_batch(
                 batch_syndromes,
-                args.tesseract_fallback ? &all_low_conf[batch_idx] : nullptr,
-                args.tesseract_fallback ? &all_pred_costs[batch_idx] : nullptr);
+                args.bposd_plus ? &all_low_conf[batch_idx] : nullptr,
+                args.bposd_plus ? &all_pred_costs[batch_idx] : nullptr);
           } else {
             all_predictions[batch_idx] = bp_decoders[thread_idx]->decode_batch(
                 batch_syndromes, pps[thread_idx], /*custom_priors_per_shot=*/nullptr,
-                args.tesseract_fallback ? &predicted_errors_batch : nullptr,
+                args.bposd_plus ? &predicted_errors_batch : nullptr,
                 /*sparse_custom_priors_per_shot=*/nullptr,
-                args.tesseract_fallback ? &low_confidence_shots : nullptr);
-            if (args.tesseract_fallback) {
+                args.bposd_plus ? &low_confidence_shots : nullptr);
+            if (args.bposd_plus) {
               size_t actual_size = shot_end - shot_start;
               auto& fb_decoder = *fallback_decoders[thread_idx];
               for (size_t b = 0; b < actual_size; ++b) {
@@ -1120,7 +1110,7 @@ int main(int argc, char* argv[]) {
         [&](size_t batch_idx) {
           total_time_seconds = total_time_seconds + batch_time_seconds[batch_idx];
           stage1_time_seconds += batch_time_seconds[batch_idx];
-          if (deferred_cascade) {
+          if (deferred_bposd_plus) {
             return true;
           }
           size_t shot_start = batch_idx * batch_size;
@@ -1145,7 +1135,7 @@ int main(int argc, char* argv[]) {
           return !has_obs || num_errors < args.max_errors;
         });
 
-    if (deferred_cascade) {
+    if (deferred_bposd_plus) {
       struct SuspectRef {
         size_t batch_idx;
         size_t b;
@@ -1218,9 +1208,14 @@ int main(int argc, char* argv[]) {
                     s2_params.normalization_factor = 0.625f;
                     s2_params.osd_order = std::max(params.osd_order, 80);
                   } else {
-                    s2_params.max_iter = std::max<size_t>(params.max_iter, 60);
+                    // Stage 2 is a second opinion that only needs to expose
+                    // disagreements with Stage 1, so a different schedule seed
+                    // matters more than depth; iter 60 / osd 60 matched LER
+                    // on 480 < dets <= 1500 multi-obs codes at ~2x the CPU.
+                    s2_params.random_seed = params.random_seed ^ 0x5555555555555555ULL;
+                    s2_params.max_iter = std::max<size_t>(params.max_iter, 30);
                     s2_params.normalization_factor = 0.75f;
-                    s2_params.osd_order = std::max(params.osd_order, 60);
+                    s2_params.osd_order = std::max(params.osd_order, 20);
                   }
                   s2_params.osd_weight = std::max(params.osd_weight, 2);
                   MultiPassBpConfig s2_cfg{
@@ -1249,11 +1244,17 @@ int main(int argc, char* argv[]) {
                                                        m_lc, stage2_obs, m_cost, s1_cost});
                     }
                   } else if (dem.count_detectors() > 6000) {
-                    if (dis12 || ref.lc == 1 || m_lc == 1) {
+                    // Every dets > 6000 suspect has lc == 1, so testing lc/m_lc sent all
+                    // of them to Stage 3, whereas only dis12 shots changed outcome.
+                    if (dis12) {
                       per_s2_stage3[s2_idx].push_back({ref.batch_idx, ref.b, ref.shot_idx, ref.lc,
                                                        m_lc, stage2_obs, m_cost, s1_cost});
                     }
-                  } else if (dis12 || m_lc > 0 || ref.lc == 1) {
+                  } else if (dis12 || (ref.lc == 1 && m_lc == 1)) {
+                    // Escalating every shot where Stage 2 used OSD (m_lc > 0)
+                    // sent ~98% of suspects to Stage 3 and changed almost none
+                    // of them. Stage 3 runs only when the two BP-OSD passes
+                    // disagree, or both report near-tied OSD candidates.
                     per_s2_stage3[s2_idx].push_back({ref.batch_idx, ref.b, ref.shot_idx, ref.lc,
                                                      m_lc, stage2_obs, m_cost, s1_cost});
                   }
@@ -1407,6 +1408,7 @@ int main(int argc, char* argv[]) {
               stage3_refs.size(), args.num_threads,
               [&](size_t thread_idx, size_t idx) {
                 if (is_large_qldpc && dem.count_detectors() <= 1500) {
+                  const auto& ref = stage3_refs[idx];
                   if (!s3_mp_decoders[thread_idx]) {
                     MultiPassTesseractConfig mp_t_cfg;
                     mp_t_cfg.num_passes = args.num_passes;
@@ -1414,32 +1416,41 @@ int main(int argc, char* argv[]) {
                     mp_t_cfg.detector_components = classify_detector_components(dem);
                     mp_t_cfg.component_config.dem = dem;
                     mp_t_cfg.component_config.merge_errors = true;
-                    mp_t_cfg.component_config.det_beam = 8;
                     mp_t_cfg.component_config.beam_climbing = true;
                     mp_t_cfg.component_config.no_revisit_dets = true;
+                    mp_t_cfg.component_config.det_beam = 12;
                     mp_t_cfg.component_config.pqlimit = 100000;
                     mp_t_cfg.component_config.detector_orders =
-                        make_detector_orders(1, DetectorOrder::Method::Index, 518278944);
+                        make_detector_orders(4, DetectorOrder::Method::Index, 2384753);
                     s3_mp_decoders[thread_idx] =
                         std::make_unique<MultiPassTesseractDecoder>(mp_t_cfg);
                   }
                   auto t0 = std::chrono::high_resolution_clock::now();
-                  const auto& ref = stage3_refs[idx];
                   std::vector<uint64_t> dets(shots[ref.shot_idx].hits.begin(),
                                              shots[ref.shot_idx].hits.end());
                   DecodeResult t_res = s3_mp_decoders[thread_idx]->decode_result(dets);
-                  if (!t_res.low_confidence) {
-                    std::vector<uint8_t> new_flips(num_observables, 0);
+                  // stage1_cost and mono_cost are two-pass BP costs: the pass-1 component cost
+                  // plus the reweighted pass-2 component cost. t_res.total_cost omits the pass-1
+                  // component, so compare against last_all_components_cost() instead. Keep the
+                  // lowest-cost candidate; Stage 1 wins ties.
+                  double best_cost = ref.stage1_cost;
+                  std::vector<uint8_t> best_obs = all_predictions[ref.batch_idx][ref.b];
+                  if (ref.mono_cost < best_cost) {
+                    best_cost = ref.mono_cost;
+                    best_obs = ref.stage2_obs;
+                  }
+                  if (!t_res.low_confidence &&
+                      s3_mp_decoders[thread_idx]->last_all_components_cost() < best_cost) {
+                    std::fill(best_obs.begin(), best_obs.end(), 0);
                     for (int obs : t_res.predictions) {
                       if (obs >= 0 && static_cast<size_t>(obs) < num_observables) {
-                        new_flips[obs] = 1;
+                        best_obs[obs] = 1;
                       }
                     }
+                  }
+                  if (best_obs != all_predictions[ref.batch_idx][ref.b]) {
                     num_fallback_substituted++;
-                    all_predictions[ref.batch_idx][ref.b] = std::move(new_flips);
-                  } else if (ref.mono_cost <= ref.stage1_cost) {
-                    num_fallback_substituted++;
-                    all_predictions[ref.batch_idx][ref.b] = ref.stage2_obs;
+                    all_predictions[ref.batch_idx][ref.b] = std::move(best_obs);
                   }
                   auto t1 = std::chrono::high_resolution_clock::now();
                   s3_time_seconds[idx] =
@@ -1688,7 +1699,6 @@ int main(int argc, char* argv[]) {
             {"osd_partial_sort", args.osd_partial_sort},
             {"osd_min_syndrome_snapshot", args.osd_min_syndrome_snapshot},
             {"osd_relay_legs", args.osd_relay_legs},
-            {"osd_alpha_isd", args.osd_alpha_isd},
             {"osd_order", args.osd_order},
             {"osd_weight", args.osd_weight}}},
           {"total_time_seconds", cpu_time},
@@ -1709,7 +1719,7 @@ int main(int argc, char* argv[]) {
                 << " wall_time_seconds = " << global_elapsed << " total_time_seconds = " << cpu_time
                 << " (wall shots/sec = " << std::fixed << std::setprecision(1) << wall_throughput
                 << ")" << std::endl;
-      if (args.tesseract_fallback) {
+      if (args.bposd_plus) {
         double pct = final_shots > 0 ? (100.0 * num_fallback_triggered.load() / final_shots) : 0.0;
         std::cout << "fallback_triggered = " << num_fallback_triggered.load() << " (" << std::fixed
                   << std::setprecision(2) << pct << "%) fallback_substituted = "

@@ -4,8 +4,8 @@
 Collects benchmark records for the Gross code [[144, 12, 12]] (d=12, r=12, q=288, k=12, n=144)
 across physical error rates p in {0.0005, 0.001, 0.002, 0.003, 0.004, 0.005} for all 7 decoders:
   - [O] Tesseract-BP-OSD
-  - [C] Tesseract-Cascade
-  - [M] Multi-Pass Tesseract (beam 8, pqlimit 100k)
+  - [O+] Tesseract BP-OSD+
+  - [M] Multi-Pass Tesseract (2 passes, beam 20, pqlimit 1M, 21 det orders)
   - [G] Gari (Gari DEM + detector orders, beam 5, pqlimit 1M)
   - [B] Baseline Tesseract (beam 20, 16 det orders, pqlimit 200k)
   - [R] Relay-BP (external relay_bp)
@@ -64,7 +64,7 @@ CODE_PARAMS = {
 
 P_VALUES = [0.0005, 0.001, 0.002, 0.003, 0.004, 0.005]
 
-ALL_DECODERS = ["[B]", "[G]", "[M]", "[R]", "[T]", "[O]", "[C]"]
+ALL_DECODERS = ["[B]", "[G]", "[M]", "[R]", "[T]", "[O]", "[O+]"]
 
 # Default shot counts per decoder and p value
 DEFAULT_SHOTS: Dict[str, Dict[float, int]] = {
@@ -76,7 +76,7 @@ DEFAULT_SHOTS: Dict[str, Dict[float, int]] = {
         0.004: 1024,
         0.005: 1024,
     },
-    "[C]": {
+    "[O+]": {
         0.0005: 50000,
         0.001: 50000,
         0.002: 20000,
@@ -198,7 +198,7 @@ def enrich_stats_fields(rec: dict) -> dict:
     rec["time_per_round"] = tpr
     rec["num_detectors"] = CODE_PARAMS["num_detectors"]
     rec["num_observables"] = CODE_PARAMS["num_observables"]
-    if rec.get("decoder_code") == "[C]":
+    if rec.get("decoder_code") == "[O+]":
         rec["stage3_decoder"] = STAGE3_DECODER_STR
     return rec
 
@@ -287,7 +287,7 @@ def run_cli_decoder(
     dem_dir: pathlib.Path,
 ) -> Tuple[str, dict]:
     rel = circuit_rel_path(p)
-    if code in ("[O]", "[C]"):
+    if code in ("[O]", "[O+]"):
         return bc.run_decoder(
             code,
             ["--circuit", rel],
@@ -484,7 +484,7 @@ def load_p001_from_bivariate_bicycle() -> Dict[str, dict]:
         return out
     data = json.loads(BB_FIXED_JSON.read_text())
     for row in data.get("records", []):
-        if row.get("tag") == BASE_TAG and row.get("decoder_code") in ALL_DECODERS:
+        if row.get("tag") == BASE_TAG and row.get("decoder_code") in ALL_DECODERS and bc.is_canonical_m(row):
             rec = dict(row)
             enrich_stats_fields(rec)
             out[rec["decoder_code"]] = rec
@@ -525,7 +525,7 @@ def main() -> None:
     args = ap.parse_args()
 
     commit = bc.git_commit()
-    codes = [f"[{c.strip().strip('[]')}]" for c in args.codes.split(",") if c.strip()]
+    codes = bc.parse_codes(args.codes)
     ps = [float(x.strip()) for x in args.ps.split(",") if x.strip()]
     dem_dir = pathlib.Path(args.dem_dir)
 
@@ -537,7 +537,7 @@ def main() -> None:
             "description": (
                 "Bivariate Bicycle Gross Code [[144, 12, 12]] (d=12, r=12, q=288, k=12, SI1000) "
                 "physical error rate sweep across p in {0.0005, 0.001, 0.002, 0.003, 0.004, 0.005} "
-                "for all 7 decoders ([B], [G], [M], [R], [T], [O], [C])."
+                "for all 7 decoders ([B], [G], [M], [R], [T], [O], [O+])."
             ),
             "git_commit": commit,
             "ler_per_round_formula": bc.LER_FORMULA,
@@ -588,7 +588,7 @@ def main() -> None:
                 continue
 
             shots = args.shots or DEFAULT_SHOTS.get(code, {}).get(p, 1000)
-            if code in ("[O]", "[C]", "[M]", "[G]", "[B]"):
+            if code in ("[O]", "[O+]", "[M]", "[G]", "[B]"):
                 cmd, stats = run_cli_decoder(code, p, shots, args.seed, args.threads, dem_dir)
             elif code == "[R]":
                 cmd, stats = run_relay_bp_decoder(p, shots, args.seed, args.threads)

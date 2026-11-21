@@ -373,4 +373,38 @@ TEST(BpSerialMinSumTest, AblationFlagsSimdCompactionAndFlooding) {
   EXPECT_EQ(res_flood.size(), batch.size());
 }
 
+TEST(BpSerialMinSumTest, TracksPerVariableMinPosteriorsOnUnconvergedShot) {
+  // Symmetric 2-variable, 2-check cycle where both variables share identical
+  // priors and edges so flooding/serial BP oscillates without converging.
+  TannerGraph graph(2, 2, {kPositivePriorLlr, kPositivePriorLlr});
+  graph.add_edge(0, 0);
+  graph.add_edge(0, 1);
+  graph.add_edge(1, 0);
+  graph.add_edge(1, 1);
+  graph.build();
+
+  std::vector<std::vector<size_t>> batched_syndromes(BP_BATCH_SIZE);
+  batched_syndromes[0] = {0, 1};
+
+  std::vector<LLR_INT> batched_posteriors(2 * BP_BATCH_SIZE, 0);
+  std::vector<LLR_INT> tstar_posteriors;
+  std::vector<LLR_INT> min_posteriors;
+
+  auto results = bp_serial_min_sum(
+      graph, batched_syndromes, batched_posteriors, 8, kNormalizationFactor,
+      /*early_exit=*/true, /*use_random_schedule_permutations=*/false,
+      /*random_seed=*/0, /*custom_priors_flat=*/nullptr, /*damping_num=*/0,
+      &tstar_posteriors, /*serial_schedule=*/false, /*simd_batch=*/true,
+      /*num_active_shots=*/0, /*compaction=*/true, &min_posteriors);
+
+  EXPECT_FALSE(results[0].converged);
+  ASSERT_EQ(min_posteriors.size(), 2 * BP_BATCH_SIZE);
+  for (size_t v = 0; v < 2; ++v) {
+    const size_t idx = v * BP_BATCH_SIZE + 0;
+    EXPECT_LE(min_posteriors[idx], batched_posteriors[idx]);
+    EXPECT_LE(min_posteriors[idx], tstar_posteriors[idx]);
+    EXPECT_LT(min_posteriors[idx], 0);
+  }
+}
+
 }  // namespace bp

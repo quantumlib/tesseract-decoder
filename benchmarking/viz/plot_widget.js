@@ -3,28 +3,78 @@
    - Works standalone (in benchmarking/viz/explorer.html) AND embedded inside
      SlideEngine (`SlideEngine.registerAnimation("viz_plot", mountVizPlot)`).
    - Supports:
-     1. Speed-Accuracy Tradeoff Explorer ([B] -> [G] -> [M] -> [O])
-     2. Hyperbolic Octagon Cat-Flagged Explorer (AQ Baseline vs [O])
-     3. Stage Shot-Flow & CPU Compute Breakdown Explorer (Stage-1 BP / Stage-1 OSD)
-   - Interactive controls: toggle decoders, toggle distances/codes, switch X-axis
-     (Log vs Linear), switch Y-axis (Per-Round Block LER vs Per-Logical LER),
-     scroll-wheel zoom & drag pan, rich hover tooltip, and `</> Provenance` drawer.
+     1. Unified Speed-Accuracy Tradeoff Explorer (All Families & Decoders;
+        arrows ONLY on [B] -> [G] -> [M] -> [O]; [R] and [T] standalone)
+     2. Superdense Color Code Distance Scaling (d = 3..23, [B], [G], [M], [R], [O])
+     3. Bivariate Bicycle & Gross Physical Error Rate Sweep (p = 0.001..0.005,
+        [B], [G], [M], [R], [O])
+     4. Dual-Panel Circuit Size Scaling Explorer (optional view_configs):
+        Panel (a) LER Line Plot + Panel (b) Decode CPU Time per Round
+     5. Grouped Round-Sweep Comparison (optional view_configs)
+     6. Stage Shot-Flow & CPU Compute Breakdown Explorer (Stage 1 / Stage 2 / Stage 3)
    ========================================================================== */
 
 (function () {
   "use strict";
 
-  const DEC_ORDER = ["B", "G", "M", "O", "R", "T"];
-  const HYP_DEC_ORDER = ["AQ", "O"];
+  const DEC_ORDER = ["B", "G", "M", "O", "O+", "R", "T", "L"];
+  const SCALING_DEC_ORDER = ["B", "G", "M", "R", "O", "O+", "L"];
+  const SIZE_SCALING_DEC_ORDER = ["AQ", "O+", "O", "M", "R", "G", "B", "L"];
+  const ROUND_SWEEP_DEC_ORDER = ["B", "M", "O", "O+"];
 
   const SERIES_STYLE_7 = [
+    { id: "AQ", label: "AQ Baseline (AlphaQubit)", short: "AQ Baseline", color: "#283142", shape: "D", dash: [6, 4], lw: 2.2 },
     { id: "B", label: "[B] Baseline Tesseract", short: "[B] Base", color: "#202124", shape: "h", dash: [6, 3], lw: 2.0 },
-    { id: "G", label: "[G] Gari", short: "[G] Gari", color: "#1E8E3E", shape: "^", dash: [4, 3], lw: 2.0 },
-    { id: "M", label: "[M] Multi-Pass Tesseract", short: "[M] MP-Tess", color: "#1967D2", shape: "D", dash: [7, 3, 2, 3], lw: 2.1 },
-    { id: "R", label: "[R] Relay-BP", short: "[R] Relay-BP", color: "#E66100", shape: "v", dash: [3, 3], lw: 2.0 },
+    { id: "G", label: "[G] Gari Tesseract", short: "[G] Gari Tesseract", color: "#1E8E3E", shape: "^", dash: [4, 3], lw: 2.0 },
+    { id: "M", label: "[M] Multi-Pass Tesseract (beam 20, 21 orders)", short: "[M] MP-Tess", color: "#1967D2", shape: "D", dash: [7, 3, 2, 3], lw: 2.1 },
+    { id: "R", label: "[R] Relay-BP", short: "[R] Relay-BP", color: "#E66100", shape: "P", dash: [3, 3], lw: 2.0 },
     { id: "T", label: "[T] Telescoping-BP", short: "[T] Telescoping-BP", color: "#7B3F00", shape: "p", dash: [5, 2], lw: 2.0 },
-    { id: "O", label: "[O] Tesseract-BP-OSD", short: "[O] BP-OSD", color: "#008080", shape: "s", dash: [], lw: 2.6 }
+    { id: "L", label: "[L] LDPC BP-OSD (stimbposd)", short: "[L] LDPC BP-OSD", color: "#8E24AA", shape: "*", dash: [2, 2], lw: 2.0 },
+    { id: "O", label: "[O] Tesseract-BP-OSD", short: "[O] BP-OSD", color: "#008080", shape: "s", dash: [], lw: 2.6 },
+    { id: "O+", label: "[O+] Tesseract BP-OSD+", short: "[O+] BP-OSD+", color: "#D97706", shape: "P", dash: [], lw: 2.6 }
   ];
+
+  const LOW_STAT_NOTE = "hollow: <5 errors; \u25bc: 0 errors, 95% upper bound";
+
+  function getErrCount(r) {
+    if (!r) return 0;
+    if (r.eff_failures !== undefined && r.eff_failures !== null) return Number(r.eff_failures);
+    return Number(r.num_errors || 0) + Number(r.num_low_confidence || 0);
+  }
+
+  function isZeroErrRec(r) {
+    return !r || Boolean(r.ler_upper_bound) || getErrCount(r) <= 0;
+  }
+
+  function isLowStatRec(r) {
+    if (!r || isZeroErrRec(r)) return false;
+    const e = getErrCount(r);
+    return e >= 1 && e <= 4;
+  }
+
+  function ubXOffsets(pts, spread = 8) {
+    const out = pts.map((p) => p.x);
+    const groups = [];
+    pts.forEach((p, idx) => {
+      let placed = false;
+      for (const g of groups) {
+        const rep = pts[g[0]];
+        if (Math.abs(p.x - rep.x) < 4 && p.val > 0 && rep.val > 0 && Math.abs(Math.log10(p.val) - Math.log10(rep.val)) < 0.08) {
+          g.push(idx);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) groups.push([idx]);
+    });
+    groups.forEach((g) => {
+      if (g.length <= 1) return;
+      g.forEach((idx, pos) => {
+        out[idx] = pts[idx].x + (pos - 0.5 * (g.length - 1)) * spread;
+      });
+    });
+    return out;
+  }
 
   function hexToRgba(hex, alpha) {
     const clean = String(hex || "#1967D2").replace("#", "");
@@ -37,11 +87,13 @@
 
   const STAGE_COLORS = {
     stage1_bp: { color: "#1E8E3E", label: "Pass 0+1: BP converged" },
-    stage1_osd: { color: "#1967D2", label: "OSD post-processing" }
+    stage1_osd: { color: "#1967D2", label: "OSD post-processing" },
+    stage2: { color: "#F59E0B", label: "Stage 2: Mono BP-OSD" },
+    stage3: { color: "#DC2626", label: "Stage 3: Tesseract Fallback" }
   };
 
   function formatSci(val, digits = 2) {
-    if (val === null || val === undefined || isNaN(val)) return "—";
+    if (val === null || val === undefined || isNaN(val)) return "n/a";
     if (val === 0) return "0";
     if (val >= 0.01 && val < 1000) return Number(val).toPrecision(digits + 1);
     const exp = Math.floor(Math.log10(Math.abs(val)));
@@ -50,7 +102,7 @@
   }
 
   function formatTime(sec) {
-    if (sec === null || sec === undefined || isNaN(sec)) return "—";
+    if (sec === null || sec === undefined || isNaN(sec)) return "n/a";
     if (sec < 1e-3) return `${(sec * 1e6).toFixed(1)} µs`;
     if (sec < 1.0) return `${(sec * 1e3).toFixed(2)} ms`;
     return `${sec.toFixed(2)} s`;
@@ -111,7 +163,7 @@
         border: 1px solid #dadce0;
         background: #ffffff;
         color: #3c4043;
-        font-size: 0.69rem;
+        font-size: 0.68rem;
         font-weight: 500;
         cursor: pointer;
         user-select: none;
@@ -126,6 +178,17 @@
         background: #1967d2;
         color: #ffffff;
         border-color: #1967d2;
+      }
+      .tviz-pill.quick-pill {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+        color: #0f172a;
+        font-weight: 600;
+      }
+      .tviz-pill.quick-pill:hover {
+        background: #eff6ff;
+        border-color: #1967d2;
+        color: #1967d2;
       }
       .tviz-pill.dec-pill.active {
         background: #202124;
@@ -247,16 +310,42 @@
     document.head.appendChild(style);
   }
 
-  function resolveInitialState(props, dataset) {
+  function getViewConfigs(dataset) {
+    return Object.assign(
+      {},
+      (typeof window !== "undefined" && window.TESSERACT_INTERNAL_VIEW_CONFIGS) || {},
+      (dataset && dataset.view_configs) || {}
+    );
+  }
+
+  function resolveInitialState(props, dataset, byKey) {
     const p = props || {};
-    const rawView = p.view || p.plotType || "tradeoff";
+    const circuitsMap = dataset.circuits || {};
+    const allCircuitTags = Object.keys(circuitsMap);
+    const viewConfigs = getViewConfigs(dataset);
+    const viewAliases = viewConfigs.view_aliases || {};
+    const tagsByFamily = (fam) => allCircuitTags.filter((t) => circuitsMap[t] && circuitsMap[t].family === fam);
+    const rsCfg = viewConfigs.round_sweep || {};
+    const rsweepGroups = Array.isArray(rsCfg.groups) ? rsCfg.groups : [];
+    const rsweepTagList = rsweepGroups.reduce(
+      (acc, g) => acc.concat((g.rounds || []).map((r) => r.tag).filter((t) => circuitsMap[t])),
+      []
+    );
+    const ssCfg = viewConfigs.size_scaling || {};
+    const scaleTags = Array.isArray(ssCfg.tags)
+      ? ssCfg.tags.filter((t) => circuitsMap[t])
+      : [];
+
+    const rawView = viewAliases[p.view] || viewAliases[p.plotType] || viewAliases[p.preset] || p.view || p.plotType || "tradeoff";
     let mode = "tradeoff";
     if (rawView === "cc_scaling" || p.preset === "cc_scaling") {
       mode = "cc_scaling";
     } else if (rawView === "bb_psweep" || p.preset === "bb_psweep") {
       mode = "bb_psweep";
-    } else if (rawView === "hyperbolic" || rawView === "hyperbolic_ler" || p.preset === "hyperbolic") {
-      mode = "hyperbolic";
+    } else if (rawView === "round_sweep" || p.preset === "round_sweep") {
+      mode = "round_sweep";
+    } else if (rawView === "size_scaling" || p.preset === "size_scaling") {
+      mode = "size_scaling";
     } else if (rawView === "stage_breakdown") {
       mode = "stage_breakdown";
     }
@@ -273,12 +362,15 @@
       "cc_d19",
       "cc_d21",
       "cc_d23"
-    ].filter((c) => dataset.circuits[c]);
+    ].filter((c) => circuitsMap[c]);
 
     const bbCode =
       p.code === "bb_d12_gross" || p.code === "gross_d12" || p.preset === "bb_gross"
         ? "bb_d12_gross"
         : "bb_d6";
+
+    const mapTradeoffCode = (c) =>
+      c === "bb_d12_gross" && circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : c;
 
     let activeCodes = [];
     if (mode === "cc_scaling") {
@@ -286,76 +378,110 @@
     } else if (mode === "bb_psweep") {
       activeCodes = [bbCode];
     } else if (mode === "tradeoff") {
-      if (p.preset === "bivariate_bicycle" || p.code === "bb") {
-        activeCodes = Array.isArray(p.codes) ? p.codes.slice() : ["bb_d6", "bb_d12_gross"];
+      const grossTradeoff = circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : "bb_d12_gross";
+      if (p.preset === "unified") {
+        activeCodes = Array.isArray(p.codes) && p.codes.length > 0
+          ? p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c])
+          : ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", grossTradeoff, "mitten_d10"].filter((c) => circuitsMap[c]);
+      } else if (p.preset === "bivariate_bicycle" || p.code === "bb") {
+        activeCodes = Array.isArray(p.codes)
+          ? p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c])
+          : ["bb_d6", grossTradeoff].filter((c) => circuitsMap[c]);
       } else if (p.preset === "mitten" || p.code === "mitten_d10" || p.code === "mitten") {
-        activeCodes = ["mitten_d10"];
+        activeCodes = ["mitten_d10"].filter((c) => circuitsMap[c]);
       } else if (Array.isArray(p.codes) && p.codes.length > 0) {
-        activeCodes = p.codes.filter((c) => dataset.circuits[c]);
+        activeCodes = p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c]);
+      } else if (p.preset && tagsByFamily(p.preset).length > 0) {
+        activeCodes = tagsByFamily(p.preset);
+      } else if (p.code && tagsByFamily(p.code).length > 0) {
+        activeCodes = tagsByFamily(p.code);
       } else if (Array.isArray(p.distances)) {
-        activeCodes = p.distances.map((d) => `cc_d${d}`).filter((c) => dataset.circuits[c]);
+        activeCodes = p.distances.map((d) => `cc_d${d}`).filter((c) => circuitsMap[c]);
       } else {
-        activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11"];
+        activeCodes = ["cc_d5", "cc_d7", "cc_d9"].filter((c) => circuitsMap[c]);
       }
-    } else if (mode === "hyperbolic") {
-      activeCodes = ["hyp_iter32", "hyp_iter40", "hyp_iter58", "hyp_iter109"];
+    } else if (mode === "round_sweep") {
+      activeCodes = rsweepTagList.length > 0 ? rsweepTagList : (Array.isArray(p.codes) ? p.codes.filter((c) => circuitsMap[c]) : []);
+    } else if (mode === "size_scaling") {
+      activeCodes = scaleTags.length > 0 ? scaleTags.slice() : (Array.isArray(p.codes) ? p.codes.filter((c) => circuitsMap[c]) : []);
     } else if (mode === "stage_breakdown") {
       if (p.preset === "all_families" || p.code === "all_families") {
-        activeCodes = [
-          "cc_d5",
-          "cc_d7",
-          "cc_d9",
-          "cc_d11",
-          "bb_d6",
-          "bb_d12_gross",
-          "mitten_d10",
-          "hyp_iter32",
-          "hyp_iter40",
-          "hyp_iter58",
-          "hyp_iter109"
-        ];
+        const extraStageTags = allCircuitTags.filter((t) => circuitsMap[t] && circuitsMap[t].is_public === false);
+        activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", "bb_d12_gross", "mitten_d10"]
+          .concat(extraStageTags)
+          .filter((c) => circuitsMap[c]);
       } else if (Array.isArray(p.distances)) {
-        activeCodes = p.distances.map((d) => `cc_d${d}`).filter((c) => dataset.circuits[c]);
+        activeCodes = p.distances.map((d) => `cc_d${d}`).filter((c) => circuitsMap[c]);
       } else {
         const d5to23 = allCcTags.filter((c) => c !== "cc_d3");
         activeCodes = d5to23.length > 0 ? d5to23 : ["cc_d5", "cc_d7", "cc_d9", "cc_d11"];
       }
     }
 
+    const ssDecOrder = Array.isArray(ssCfg.decoders) ? ssCfg.decoders : SIZE_SCALING_DEC_ORDER;
+    const rsDecOrder = Array.isArray(rsCfg.decoders) ? rsCfg.decoders : ROUND_SWEEP_DEC_ORDER;
+
     const activeDecoders =
-      mode === "hyperbolic"
-        ? ["AQ", "O"]
+      mode === "size_scaling"
+        ? Array.isArray(p.decoders)
+          ? Array.from(new Set(p.decoders.filter((d) => ssDecOrder.includes(d))))
+          : ssDecOrder.slice()
+        : mode === "round_sweep"
+        ? Array.isArray(p.decoders)
+          ? Array.from(new Set(p.decoders.filter((d) => rsDecOrder.includes(d))))
+          : rsDecOrder.slice()
+        : mode === "cc_scaling" || mode === "bb_psweep"
+        ? Array.isArray(p.decoders)
+          ? Array.from(new Set(p.decoders.filter((d) => SCALING_DEC_ORDER.includes(d))))
+          : ["B", "G", "M", "R", "O", "O+", "L"]
         : Array.isArray(p.decoders)
         ? Array.from(new Set(p.decoders.filter((d) => DEC_ORDER.includes(d))))
-        : mode === "cc_scaling" || mode === "bb_psweep"
-        ? ["B", "G", "M", "O", "R", "T"]
-        : ["B", "G", "M", "O"];
+        : ["B", "G", "M", "O", "O+", "R", "T", "L"];
+
+    let stageDecoder = "O";
+    if (Array.isArray(p.decoders) && (p.decoders.includes("O+") || p.decoders.includes("O"))) {
+      stageDecoder = p.decoders.includes("O+") ? "O+" : "O";
+    } else if (activeCodes.some((t) => byKey && byKey[`${t}__O+`] && byKey[`${t}__O+`].telemetry_ok)) {
+      stageDecoder = "O+";
+    }
+    if (stageDecoder === "O+" && !activeCodes.some((t) => byKey && byKey[`${t}__O+`] && byKey[`${t}__O+`].telemetry_ok)) {
+      stageDecoder = "O";
+    }
 
     const lockSinglePlot = p.showPlotSwitcher !== true;
-    let plotTitle = "Speed–Accuracy Tradeoff · Superdense Color Codes (d = 5, 7, 9, 11 · up to 150k shots)";
-    if (mode === "cc_scaling") {
-      plotTitle = "Superdense Color Codes (d = 3 .. 23 · up to 150k shots) · LER & Runtime vs. Distance";
-    } else if (mode === "bb_psweep") {
-      plotTitle =
-        bbCode === "bb_d12_gross"
-          ? "Gross Code [[144, 12, 12]] (d = 12 · up to 50k shots/pt) · LER & Runtime vs. Physical Noise p"
-          : "Bivariate Bicycle [[72, 12, 6]] (d = 6 · up to 100k shots/pt) · LER & Runtime vs. Physical Noise p";
-    } else if (mode === "stage_breakdown") {
-      plotTitle =
-        p.preset === "all_families" || p.code === "all_families"
-          ? "Stage Shot-Flow & CPU Time Breakdown · All Code Families (up to 150k shots)"
-          : "Stage Shot-Flow & CPU Time Breakdown · Color Codes (d = 5 .. 23 · up to 150k shots)";
-    } else if (mode === "hyperbolic") {
-      plotTitle = "Cat-Flagged Hyperbolic Octagon Codes vs. AlphaQubit (102k shots iter=32..58, 24k iter=109, 1M AQ)";
-    } else if (p.preset === "bivariate_bicycle" || p.code === "bb") {
-      plotTitle = "Speed–Accuracy Tradeoff · Bivariate Bicycle & Gross Codes (50k–100k shots)";
-    } else if (p.preset === "mitten" || p.code === "mitten_d10" || p.code === "mitten") {
-      plotTitle = "Speed–Accuracy Tradeoff · High-Rate Mitten Code [[150, 30, 10]] (100k shots)";
+    let plotTitle = p.title || "Unified Speed-Accuracy Tradeoff Explorer (Arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R], [T] & [L] Standalone)";
+    if (!p.title) {
+      if (mode === "cc_scaling") {
+        plotTitle = "Superdense Color Codes (d = 3 .. 23, p = 0.001) · [B], [G], [M], [R], [L], [O], [O+] (No Telescopic)";
+      } else if (mode === "bb_psweep") {
+        plotTitle =
+          bbCode === "bb_d12_gross"
+            ? "Gross Code [[144, 12, 12]] (d = 12, p = 0.001..0.005) · [B], [G], [M], [R], [L], [O], [O+]"
+            : "Bivariate Bicycle [[72, 12, 6]] (d = 6, p = 0.001..0.005) · [B], [G], [M], [R], [L], [O], [O+]";
+      } else if (mode === "stage_breakdown") {
+        const decLbl = stageDecoder === "O+" ? "[O+] Tesseract BP-OSD+" : "[O] Tesseract-BP-OSD";
+        plotTitle =
+          p.preset === "all_families" || p.code === "all_families"
+            ? `Stage Shot-Flow & CPU Time Breakdown (${decLbl}) · All Code Families`
+            : `Stage Shot-Flow & CPU Time Breakdown (${decLbl}) · Color Codes (d = 5 .. 23)`;
+      } else if (mode === "round_sweep") {
+        plotTitle = rsCfg.title || "Round-Count Sweep ([B], [M], [O], [O+])";
+      } else if (mode === "size_scaling") {
+        plotTitle = ssCfg.title || "Circuit Size Scaling: (a) LER vs Reference & (b) Decode CPU Time";
+      } else if (p.preset === "bivariate_bicycle" || p.code === "bb") {
+        plotTitle = "Speed-Accuracy Tradeoff · Bivariate Bicycle (p = 0.001) & Gross [[144,12,12]], p=0.004";
+      } else if (p.preset === "mitten" || p.code === "mitten_d10" || p.code === "mitten") {
+        plotTitle = "Speed-Accuracy Tradeoff · High-Rate Mitten Code [[150, 30, 10]]";
+      } else if (p.preset === "color_codes") {
+        plotTitle = "Speed-Accuracy Tradeoff · Superdense Color Codes (d = 5, 7, 9)";
+      }
     }
 
     return {
       mode,
+      preset: p.preset || null,
       bbCode,
+      stageDecoder,
       lockSinglePlot,
       plotTitle,
       initialCodes: activeCodes.slice(),
@@ -363,7 +489,7 @@
       activeDecoders,
       xScale: p.xScale || "log",
       yNorm: p.norm === "per_logical" ? "per_logical" : "block",
-      hypSubView: p.hypSubView || "dual",
+      scaleSubView: p.scaleSubView || "dual",
       zoom: 1.0,
       panX: 0,
       panY: 0,
@@ -382,7 +508,6 @@
     ) {
       return window.TesseractViz["bp_osd_isd_pipeline"](container, props);
     }
-    // Interactive QEC / BP primitives (qec_primitives.js): step-through Tanner graph animations
     const QEC_PRIMITIVE_VIEWS = [
       "bp_minsum_stepper",
       "bp_4cycle_oscillation",
@@ -405,7 +530,7 @@
     }
     injectStylesOnce();
 
-    const dataset = window.TESSERACT_VIZ_DATASETS;
+    const dataset = window.TESSERACT_VIZ_DATASETS || window.TESSERACT_DATASETS;
     if (!dataset || !Array.isArray(dataset.records)) {
       container.innerHTML = `<div style="padding:18px;color:#b91c1c;font-family:monospace;">Missing window.TESSERACT_VIZ_DATASETS (load datasets.js before plot_widget.js).</div>`;
       return;
@@ -413,12 +538,12 @@
 
     const byKey = {};
     dataset.records.forEach((r) => {
-      if (DEC_ORDER.includes(r.decoder_id) || HYP_DEC_ORDER.includes(r.decoder_id)) {
+      if (DEC_ORDER.includes(r.decoder_id) || SIZE_SCALING_DEC_ORDER.includes(r.decoder_id)) {
         byKey[`${r.tag}__${r.decoder_id}`] = r;
       }
     });
 
-    const state = resolveInitialState(props, dataset);
+    const state = resolveInitialState(props, dataset, byKey);
 
     container.innerHTML = "";
     const root = document.createElement("div");
@@ -455,10 +580,22 @@
 
     let hitTargets = [];
 
+    function notifyStateChange() {
+      if (props && typeof props.onStateChange === "function") {
+        props.onStateChange({
+          view: state.mode,
+          codes: state.activeCodes.slice(),
+          decoders: state.activeDecoders.slice(),
+          code: state.bbCode,
+          norm: state.yNorm,
+          x: state.xScale
+        });
+      }
+    }
+
     function renderToolbar() {
       toolbar.innerHTML = "";
 
-      // Row 1: Single-Plot Header Badge (or Mode switcher if unlocked) + Axis toggles + Provenance
       const row1 = document.createElement("div");
       row1.className = "tviz-toolbar-row";
 
@@ -469,18 +606,41 @@
         titleBadge.textContent = state.plotTitle;
         row1.appendChild(titleBadge);
       } else {
+        const circuitsMap = dataset.circuits || {};
+        const allCircuitTags = Object.keys(circuitsMap);
+        const viewConfigs = getViewConfigs(dataset);
+        const rsCfg = viewConfigs.round_sweep || {};
+        const rsweepGroups = Array.isArray(rsCfg.groups) ? rsCfg.groups : [];
+        const rsweepTags = rsweepGroups.reduce(
+          (acc, g) => acc.concat((g.rounds || []).map((r) => r.tag).filter((t) => circuitsMap[t])),
+          []
+        );
+        const ssCfg = viewConfigs.size_scaling || {};
+        const scaleTags = Array.isArray(ssCfg.tags)
+          ? ssCfg.tags.filter((t) => circuitsMap[t])
+          : [];
+        const ssDecOrder = Array.isArray(ssCfg.decoders) ? ssCfg.decoders : SIZE_SCALING_DEC_ORDER;
+        const rsDecOrder = Array.isArray(rsCfg.decoders) ? rsCfg.decoders : ROUND_SWEEP_DEC_ORDER;
+
         const modeLbl = document.createElement("span");
         modeLbl.className = "tviz-group-label";
         modeLbl.textContent = "Plot:";
         row1.appendChild(modeLbl);
 
-        [
-          { id: "tradeoff", label: "Speed–Accuracy Tradeoff" },
+        const modes = [
+          { id: "tradeoff", label: "Speed-Accuracy Tradeoff" },
           { id: "cc_scaling", label: "CC Scaling (d=3..23)" },
-          { id: "bb_psweep", label: "BB p-Sweep" },
-          { id: "hyperbolic", label: "Hyperbolic vs AQ" },
-          { id: "stage_breakdown", label: "Stage Shot & CPU Breakdown" }
-        ].forEach((m) => {
+          { id: "bb_psweep", label: "BB p-Sweep (1e-3..5e-3)" }
+        ];
+        if (rsweepTags.length > 0) {
+          modes.push({ id: "round_sweep", label: rsCfg.tab_label || "Round Sweep" });
+        }
+        if (scaleTags.length > 0) {
+          modes.push({ id: "size_scaling", label: ssCfg.tab_label || "Circuit Size Scaling" });
+        }
+        modes.push({ id: "stage_breakdown", label: "Stage Shot & CPU Breakdown" });
+
+        modes.forEach((m) => {
           const btn = document.createElement("button");
           btn.className = "tviz-pill" + (state.mode === m.id ? " active" : "");
           btn.textContent = m.label;
@@ -489,42 +649,103 @@
             state.zoom = 1.0;
             state.panX = 0;
             state.panY = 0;
-            if (m.id === "hyperbolic") {
-              state.activeCodes = ["hyp_iter32", "hyp_iter40", "hyp_iter58", "hyp_iter109"];
-              state.activeDecoders = ["AQ", "O"];
+            const grossTag = circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : "bb_d12_gross";
+            if (m.id === "size_scaling") {
+              state.activeCodes = scaleTags.slice();
+              state.activeDecoders = ssDecOrder.slice();
             } else if (m.id === "cc_scaling") {
               state.activeCodes = [
-                "cc_d3",
-                "cc_d5",
-                "cc_d7",
-                "cc_d9",
-                "cc_d11",
-                "cc_d13",
-                "cc_d15",
-                "cc_d17",
-                "cc_d19",
-                "cc_d21",
-                "cc_d23"
-              ];
-              state.activeDecoders = ["B", "G", "M", "O", "R", "T"];
+                "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
+                "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"
+              ].filter((c) => circuitsMap[c]);
+              state.activeDecoders = ["B", "G", "M", "R", "O", "O+", "L"];
             } else if (m.id === "bb_psweep") {
               state.bbCode = state.bbCode || "bb_d6";
               state.activeCodes = [state.bbCode];
-              state.activeDecoders = ["B", "G", "M", "O", "R", "T"];
+              state.activeDecoders = ["B", "G", "M", "R", "O", "O+", "L"];
+            } else if (m.id === "round_sweep") {
+              state.activeCodes = rsweepTags.slice();
+              state.activeDecoders = rsDecOrder.slice();
             } else if (m.id === "stage_breakdown") {
-              if (state.activeCodes.every((c) => c.startsWith("hyp_"))) {
-                state.activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11"];
+              if (state.activeCodes.every((c) => scaleTags.includes(c))) {
+                state.activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11"].filter((c) => circuitsMap[c]);
               }
             } else if (m.id === "tradeoff") {
-              if (state.activeCodes.every((c) => c.startsWith("hyp_")) || state.activeCodes.length > 5) {
-                state.activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11"];
+              if (state.activeCodes.every((c) => scaleTags.includes(c))) {
+                state.activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", grossTag, "mitten_d10"].filter((c) => circuitsMap[c]);
               }
-              state.activeDecoders = ["B", "G", "M", "O"];
+              state.activeDecoders = ["B", "G", "M", "O", "O+", "R", "T", "L"];
             }
             renderToolbar();
             draw();
+            notifyStateChange();
           };
           row1.appendChild(btn);
+        });
+      }
+
+      // Quick-select family buttons on Unified Tradeoff view
+      if (state.mode === "tradeoff") {
+        const circuitsMap = dataset.circuits || {};
+        const viewConfigs = getViewConfigs(dataset);
+        const extraQuickGroups = Array.isArray(viewConfigs.quick_groups) ? viewConfigs.quick_groups : [];
+        const qLbl = document.createElement("span");
+        qLbl.className = "tviz-group-label";
+        qLbl.style.marginLeft = "6px";
+        qLbl.textContent = "Quick Select:";
+        row1.appendChild(qLbl);
+
+        const grossTag = circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : "bb_d12_gross";
+        const quickGroups = [
+          {
+            label: "All Families",
+            codes: ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", grossTag, "mitten_d10"]
+          },
+          {
+            label: "CC d=5..9",
+            codes: ["cc_d5", "cc_d7", "cc_d9"]
+          },
+          {
+            label: "CC All (d=3..23)",
+            codes: ["cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"]
+          },
+          {
+            label: "BB d=6 & Gross p=0.004",
+            codes: ["bb_d6", grossTag]
+          },
+          {
+            label: "Gross p=0.004",
+            codes: [grossTag]
+          },
+          {
+            label: "Mitten d=10",
+            codes: ["mitten_d10"]
+          }
+        ];
+        extraQuickGroups.forEach((qg) => {
+          if (qg && Array.isArray(qg.codes)) {
+            const present = qg.codes.filter((c) => circuitsMap[c]);
+            if (present.length > 0) quickGroups.push({ label: qg.label, codes: present });
+          }
+        });
+
+        quickGroups.forEach((qg) => {
+          const qb = document.createElement("button");
+          const exactMatch =
+            state.activeCodes.length === qg.codes.length &&
+            qg.codes.every((c) => state.activeCodes.includes(c));
+          qb.className = "tviz-pill quick-pill" + (exactMatch ? " active" : "");
+          qb.textContent = qg.label;
+          qb.onclick = () => {
+            state.activeCodes = qg.codes.filter((c) => dataset.circuits[c]);
+            state.zoom = 1.0;
+            state.panX = 0;
+            state.panY = 0;
+            renderToolbar();
+            draw();
+            notifyStateChange();
+          };
+          row1.appendChild(qb);
         });
       }
 
@@ -542,15 +763,17 @@
           state.panX = 0;
           renderToolbar();
           draw();
+          notifyStateChange();
         };
         rightControls.appendChild(xBtn);
       }
 
       if (
         state.mode === "tradeoff" ||
-        state.mode === "hyperbolic" ||
+        state.mode === "size_scaling" ||
         state.mode === "cc_scaling" ||
-        state.mode === "bb_psweep"
+        state.mode === "bb_psweep" ||
+        state.mode === "round_sweep"
       ) {
         const yBtn = document.createElement("button");
         yBtn.className = "tviz-pill" + (state.yNorm === "per_logical" ? " active" : "");
@@ -560,6 +783,7 @@
           state.yNorm = state.yNorm === "per_logical" ? "block" : "per_logical";
           renderToolbar();
           draw();
+          notifyStateChange();
         };
         rightControls.appendChild(yBtn);
       }
@@ -591,12 +815,11 @@
       toolbar.appendChild(row1);
       toolbar.appendChild(rightControls);
 
-      // On stage_breakdown in single-plot mode, all bars and legend are on the canvas itself
       if (state.lockSinglePlot && state.mode === "stage_breakdown") {
         return;
       }
 
-      // Row 2: Code Legend (for this slide's codes only) & Decoder Legend/Filter
+      // Row 2: Code Toggles & Decoder Toggles
       const row2 = document.createElement("div");
       row2.className = "tviz-toolbar-row";
       row2.style.width = "100%";
@@ -607,52 +830,34 @@
       const codeGroup = document.createElement("div");
       codeGroup.className = "tviz-toolbar-row";
 
-      const candidateCodes = state.lockSinglePlot
-        ? state.mode === "cc_scaling"
-          ? ["cc_d3", "cc_d7", "cc_d11", "cc_d15", "cc_d19", "cc_d23"]
-          : state.initialCodes
-        : state.mode === "bb_psweep"
-        ? ["bb_d6", "bb_d12_gross"]
-        : state.mode === "cc_scaling"
-        ? ["cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"]
-        : state.mode === "hyperbolic"
-        ? ["hyp_iter32", "hyp_iter40", "hyp_iter58", "hyp_iter109"]
-        : state.mode === "stage_breakdown"
-        ? [
-            "cc_d5",
-            "cc_d7",
-            "cc_d9",
-            "cc_d11",
-            "cc_d13",
-            "cc_d15",
-            "cc_d17",
-            "cc_d19",
-            "cc_d21",
-            "cc_d23",
-            "bb_d6",
-            "bb_d12_gross",
-            "mitten_d10",
-            "hyp_iter32",
-            "hyp_iter40",
-            "hyp_iter58",
-            "hyp_iter109"
-          ]
-        : [
-            "cc_d3",
-            "cc_d5",
-            "cc_d7",
-            "cc_d9",
-            "cc_d11",
-            "cc_d13",
-            "cc_d15",
-            "cc_d17",
-            "cc_d19",
-            "cc_d21",
-            "cc_d23",
-            "bb_d6",
-            "bb_d12_gross",
-            "mitten_d10"
-          ];
+      const circuitsMap = dataset.circuits || {};
+      const allCircuitTags = Object.keys(circuitsMap);
+      const viewConfigs = getViewConfigs(dataset);
+      const rsCfg = viewConfigs.round_sweep || {};
+      const ssCfg = viewConfigs.size_scaling || {};
+      const extraTradeoffTags = allCircuitTags.filter(
+        (t) => circuitsMap[t] && circuitsMap[t].is_public === false && circuitsMap[t].iter === undefined
+      );
+      const scaleAllTags = Array.isArray(ssCfg.tags)
+        ? ssCfg.tags.filter((t) => circuitsMap[t])
+        : allCircuitTags.filter((t) => circuitsMap[t] && circuitsMap[t].is_public === false && circuitsMap[t].iter !== undefined);
+      const grossPrefTag = circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : "bb_d12_gross";
+
+      const candidateCodes =
+        state.mode === "tradeoff"
+          ? [
+              "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
+              "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23",
+              "bb_d6", grossPrefTag, "mitten_d10"
+            ].concat(extraTradeoffTags)
+          : state.mode === "bb_psweep"
+          ? ["bb_d6", "bb_d12_gross"]
+          : state.mode === "cc_scaling"
+          ? ["cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"]
+          : state.mode === "size_scaling"
+          ? scaleAllTags
+          : ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23", "bb_d6", grossPrefTag, "mitten_d10"]
+              .concat(scaleAllTags);
 
       const markerSymbol = (m) => {
         if (m === "^") return "▲";
@@ -667,7 +872,7 @@
         return "●";
       };
 
-      if (state.mode !== "hyperbolic") {
+      if (state.mode !== "size_scaling" && state.mode !== "round_sweep") {
         const codeLbl = document.createElement("span");
         codeLbl.className = "tviz-group-label";
         codeLbl.textContent =
@@ -675,11 +880,7 @@
             ? "Distances:"
             : state.mode === "bb_psweep"
             ? "BB Code:"
-            : state.lockSinglePlot && candidateCodes.length > 1
-            ? "Distances:"
-            : state.lockSinglePlot
-            ? "Code:"
-            : "Codes:";
+            : "Toggle Codes:";
         codeGroup.appendChild(codeLbl);
 
         if (state.mode === "cc_scaling" && state.lockSinglePlot) {
@@ -692,61 +893,87 @@
           candidateCodes.forEach((cTag) => {
             const cm = dataset.circuits[cTag];
             if (!cm) return;
-            const shortName = cTag
-              .replace("cc_d", "CC d=")
-              .replace("bb_d6", "BB [[72,12,6]] (d=6)")
-              .replace("bb_d12_gross", "Gross [[144,12,12]] (d=12)")
-              .replace("mitten_d10", "Mitten d=10")
-              .replace("hyp_iter", "iter=");
+            const shortName =
+              cm.short_label ||
+              cTag
+                .replace("cc_d", "CC d=")
+                .replace("bb_d6", "BB d=6")
+                .replace("bb_d12_gross_p0.004", "Gross [[144,12,12]], p=0.004")
+                .replace("bb_d12_gross", "BB d=12 (Gross)")
+                .replace("mitten_d10", "Mitten d=10");
 
-            if (state.lockSinglePlot && candidateCodes.length <= 1) {
-              const badge = document.createElement("span");
-              badge.style.cssText =
-                "font-family:'Space Mono',monospace; font-size:0.65rem; font-weight:600; padding:2px 7px; border-radius:4px; background:#ffffff; border:1px solid #dadce0; color:#202124; display:inline-flex; align-items:center; gap:4px;";
-              const sym = document.createElement("span");
-              sym.style.color = cm.fill_color === "#f5c242" ? "#d99b00" : cm.fill_color || "#1967d2";
-              sym.textContent = markerSymbol(cm.marker);
-              badge.appendChild(sym);
-              const lbl = document.createElement("span");
-              lbl.textContent = shortName;
-              badge.appendChild(lbl);
-              codeGroup.appendChild(badge);
-            } else {
-              const pill = document.createElement("button");
-              const isActive =
-                state.mode === "bb_psweep" ? state.bbCode === cTag : state.activeCodes.includes(cTag);
-              pill.className = "tviz-pill" + (isActive ? " active" : "");
-              const sym = document.createElement("span");
-              sym.style.color = isActive
-                ? "#ffffff"
-                : cm.fill_color === "#f5c242"
-                ? "#d99b00"
-                : cm.fill_color || "#1967d2";
-              sym.textContent = markerSymbol(cm.marker);
-              pill.appendChild(sym);
-              const lbl = document.createElement("span");
-              lbl.textContent = shortName;
-              pill.appendChild(lbl);
-              pill.onclick = () => {
-                if (state.mode === "bb_psweep") {
-                  state.bbCode = cTag;
-                  state.activeCodes = [cTag];
-                } else if (isActive && state.activeCodes.length > 1) {
-                  state.activeCodes = state.activeCodes.filter((x) => x !== cTag);
-                } else if (!isActive) {
-                  state.activeCodes.push(cTag);
-                }
-                renderToolbar();
-                draw();
-              };
-              codeGroup.appendChild(pill);
-            }
+            const pill = document.createElement("button");
+            const isActive =
+              state.mode === "bb_psweep" ? state.bbCode === cTag : state.activeCodes.includes(cTag);
+            pill.className = "tviz-pill" + (isActive ? " active" : "");
+            const sym = document.createElement("span");
+            sym.style.color = isActive
+              ? "#ffffff"
+              : cm.fill_color === "#f5c242"
+              ? "#d99b00"
+              : cm.fill_color || "#1967d2";
+            sym.textContent = markerSymbol(cm.marker);
+            pill.appendChild(sym);
+            const lbl = document.createElement("span");
+            lbl.textContent = shortName;
+            pill.appendChild(lbl);
+            pill.onclick = () => {
+              if (state.mode === "bb_psweep") {
+                state.bbCode = cTag;
+                state.activeCodes = [cTag];
+              } else if (isActive && state.activeCodes.length > 1) {
+                state.activeCodes = state.activeCodes.filter((x) => x !== cTag);
+              } else if (!isActive) {
+                state.activeCodes.push(cTag);
+              }
+              renderToolbar();
+              draw();
+              notifyStateChange();
+            };
+            codeGroup.appendChild(pill);
           });
         }
       }
       row2.appendChild(codeGroup);
 
-      if (state.mode !== "stage_breakdown") {
+      if (state.mode === "stage_breakdown") {
+        const hasOPlusStage = state.activeCodes.some((t) => byKey[`${t}__O+`] && byKey[`${t}__O+`].telemetry_ok);
+        if (hasOPlusStage) {
+          const decGroup = document.createElement("div");
+          decGroup.className = "tviz-toolbar-row";
+          const decLbl = document.createElement("span");
+          decLbl.className = "tviz-group-label";
+          decLbl.textContent = "Decoder:";
+          decGroup.appendChild(decLbl);
+          [
+            { id: "O+", label: "[O+] BP-OSD+" },
+            { id: "O", label: "[O] BP-OSD" }
+          ].forEach((dOpt) => {
+            const dm = dataset.decoders[dOpt.id];
+            const isAct = (state.stageDecoder || "O") === dOpt.id;
+            const pill = document.createElement("button");
+            pill.className = "tviz-pill dec-pill" + (isAct ? " active" : "");
+            if (dm) {
+              const dot = document.createElement("span");
+              dot.className = "tviz-dot";
+              dot.style.borderColor = dm.ring_color;
+              dot.style.background = isAct ? dm.ring_color : "transparent";
+              pill.appendChild(dot);
+            }
+            const txt = document.createElement("span");
+            txt.textContent = dOpt.label;
+            pill.appendChild(txt);
+            pill.onclick = () => {
+              state.stageDecoder = dOpt.id;
+              renderToolbar();
+              draw();
+              notifyStateChange();
+            };
+            decGroup.appendChild(pill);
+          });
+          row2.appendChild(decGroup);
+        }
+      } else {
         const decGroup = document.createElement("div");
         decGroup.className = "tviz-toolbar-row";
         const decLbl = document.createElement("span");
@@ -754,7 +981,16 @@
         decLbl.textContent = "Decoders:";
         decGroup.appendChild(decLbl);
 
-        const decList = state.mode === "hyperbolic" ? HYP_DEC_ORDER : DEC_ORDER;
+        const ssDecOrder = Array.isArray(ssCfg.decoders) ? ssCfg.decoders : SIZE_SCALING_DEC_ORDER;
+        const rsDecOrder = Array.isArray(rsCfg.decoders) ? rsCfg.decoders : ROUND_SWEEP_DEC_ORDER;
+        const decList =
+          state.mode === "size_scaling"
+            ? ssDecOrder
+            : state.mode === "round_sweep"
+            ? rsDecOrder
+            : state.mode === "cc_scaling" || state.mode === "bb_psweep"
+            ? SCALING_DEC_ORDER
+            : DEC_ORDER;
         decList.forEach((dId) => {
           const dm = dataset.decoders[dId];
           if (!dm) return;
@@ -771,15 +1007,19 @@
             dId === "B"
               ? "[B] Base"
               : dId === "G"
-              ? "[G] Gari"
+              ? "[G] Gari Tesseract"
               : dId === "M"
               ? "[M] MP-Tess"
               : dId === "O"
               ? "[O] BP-OSD"
+              : dId === "O+"
+              ? "[O+] BP-OSD+"
               : dId === "R"
               ? "[R] Relay"
               : dId === "T"
               ? "[T] Telescoping"
+              : dId === "L"
+              ? "[L] LDPC BP-OSD"
               : "AQ Baseline";
           pill.appendChild(txt);
           pill.onclick = () => {
@@ -790,6 +1030,7 @@
             }
             renderToolbar();
             draw();
+            notifyStateChange();
           };
           decGroup.appendChild(pill);
         });
@@ -805,8 +1046,9 @@
       const rawPs = Array.isArray(dataset.psweep_records) ? dataset.psweep_records : [];
       rawPs.forEach((r) => {
         const bTag = r.base_tag || (String(r.tag || "").startsWith("bb_d12") || String(r.tag || "").includes("gross") ? "bb_d12_gross" : "bb_d6");
-        if (bTag === codeTag) {
-          const k = `${bTag}__${r.p}__${r.decoder_id}`;
+        const pVal = Number(r.p || 0.001);
+        if (bTag === codeTag && pVal >= 0.00095) {
+          const k = `${bTag}__${pVal}__${r.decoder_id}`;
           if (!seen.has(k)) {
             seen.add(k);
             list.push(r);
@@ -815,8 +1057,8 @@
       });
       dataset.records.forEach((r) => {
         const bTag = r.base_tag || (String(r.tag || "").startsWith(codeTag) ? codeTag : r.tag);
-        if (bTag === codeTag) {
-          const pVal = r.p || 0.001;
+        const pVal = Number(r.p || 0.001);
+        if (bTag === codeTag && pVal >= 0.00095) {
           const k = `${bTag}__${pVal}__${r.decoder_id}`;
           if (!seen.has(k)) {
             seen.add(k);
@@ -843,7 +1085,7 @@
         });
       } else {
         state.activeCodes.forEach((cTag) => {
-          const decs = state.mode === "stage_breakdown" ? ["O"] : state.activeDecoders;
+          const decs = state.mode === "stage_breakdown" ? [state.stageDecoder || "O"] : state.activeDecoders;
           decs.forEach((dId) => {
             const r = byKey[`${cTag}__${dId}`];
             if (r) activeRecs.push(r);
@@ -930,6 +1172,22 @@
           else ctx.lineTo(px, py);
         }
         ctx.closePath();
+      } else if (shape === "P") {
+        const arm = r * 1.05;
+        const t = r * 0.36;
+        ctx.moveTo(x - t, y - arm);
+        ctx.lineTo(x + t, y - arm);
+        ctx.lineTo(x + t, y - t);
+        ctx.lineTo(x + arm, y - t);
+        ctx.lineTo(x + arm, y + t);
+        ctx.lineTo(x + t, y + t);
+        ctx.lineTo(x + t, y + arm);
+        ctx.lineTo(x - t, y + arm);
+        ctx.lineTo(x - t, y + t);
+        ctx.lineTo(x - arm, y + t);
+        ctx.lineTo(x - arm, y - t);
+        ctx.lineTo(x - t, y - t);
+        ctx.closePath();
       } else if (shape === "p" || shape === "h") {
         const sides = shape === "h" ? 6 : 5;
         for (let i = 0; i < sides; i++) {
@@ -945,7 +1203,7 @@
       }
     }
 
-    function drawArrowhead(ctx, x0, y0, x1, y1, color, lw) {
+    function drawArrowhead(ctx, x0, y0, x1, y1, color, lw, bend) {
       const dx = x1 - x0;
       const dy = y1 - y0;
       const len = Math.hypot(dx, dy);
@@ -956,6 +1214,10 @@
       const tipY = y1 - uy * 11;
       const startX = x0 + ux * 11;
       const startY = y0 + uy * 11;
+      const b = bend || 0;
+      // Control point offset perpendicular to the segment; b > 0 bends toward (dy, -dx).
+      const cx = (startX + tipX) / 2 + b * dy;
+      const cy = (startY + tipY) / 2 - b * dx;
 
       ctx.save();
       ctx.strokeStyle = color;
@@ -963,11 +1225,15 @@
       ctx.lineWidth = lw;
       ctx.beginPath();
       ctx.moveTo(startX, startY);
-      ctx.lineTo(tipX, tipY);
+      if (b !== 0) {
+        ctx.quadraticCurveTo(cx, cy, tipX, tipY);
+      } else {
+        ctx.lineTo(tipX, tipY);
+      }
       ctx.stroke();
 
       const headLen = 7.5;
-      const angle = Math.atan2(dy, dx);
+      const angle = b !== 0 ? Math.atan2(tipY - cy, tipX - cx) : Math.atan2(dy, dx);
       ctx.beginPath();
       ctx.moveTo(tipX, tipY);
       ctx.lineTo(tipX - headLen * Math.cos(angle - Math.PI / 6), tipY - headLen * Math.sin(angle - Math.PI / 6));
@@ -986,12 +1252,13 @@
       const plotH = Math.max(100, H - padT - padB);
 
       const yKey = state.yNorm === "per_logical" ? "ler_per_logical" : "ler";
-      const isZeroErr = (r) => !r || !(r.num_errors > 0) || Boolean(r.ler_upper_bound);
-      // On multi-distance Color Code tradeoff, omit d>=11 0-error points so 256-shot upper bounds don't sit above d=5.
-      // On single-code tradeoff plots (like Mitten d=10), keep [B] and [M] 95% Wilson upper-bound points with downward error bars.
+      const circuitsMap = dataset.circuits || {};
+      const allowZeroErrUb =
+        state.activeCodes.length === 1 ||
+        state.activeCodes.every((c) => circuitsMap[c] && circuitsMap[c].allow_zero_err_ub === true);
       const shouldOmitTradeoffPoint = (cTag, r) => {
         if (!r || !(r.time_per_round > 0) || !(r[yKey] > 0)) return true;
-        if (cTag.startsWith("cc_") && Number(r.d) >= 11 && isZeroErr(r)) return true;
+        if (!allowZeroErrUb && isZeroErrRec(r)) return true;
         return false;
       };
       const pts = [];
@@ -1008,8 +1275,8 @@
 
       let minX = Math.min(...pts.map((p) => p.time_per_round));
       let maxX = Math.max(...pts.map((p) => p.time_per_round));
-      let minY = Math.min(...pts.map((p) => (p.ler_lo > 0 ? p.ler_lo : p[yKey] * 0.35)));
-      let maxY = Math.max(...pts.map((p) => (p.ler_hi > 0 ? p.ler_hi : p[yKey] * 1.8)));
+      let minY = Math.min(...pts.map((p) => (isZeroErrRec(p) ? p[yKey] : (p.ler_lo > 0 ? p.ler_lo : p[yKey] * 0.35))));
+      let maxY = Math.max(...pts.map((p) => (isZeroErrRec(p) ? p[yKey] : (p.ler_hi > 0 ? p.ler_hi : p[yKey] * 1.8))));
 
       minX *= 0.45;
       maxX *= 2.4;
@@ -1033,21 +1300,19 @@
         return padT + plotH - centered * plotH + state.panY;
       }
 
-      // Title & Plot Description (includes shot counts)
+      // Title & Plot Description
       ctx.fillStyle = "#202124";
-      ctx.font = "600 12.5px 'Google Sans', 'DM Sans', sans-serif";
+      ctx.font = "600 12.2px 'Google Sans', 'DM Sans', sans-serif";
       const chainLabel = ["B", "G", "M", "O"]
         .filter((d) => state.activeDecoders.includes(d))
         .map((d) => `[${d}]`)
-        .join(" → ");
-      const isMitten = state.activeCodes.length === 1 && state.activeCodes[0] === "mitten_d10";
-      const shotsDesc = isMitten
-        ? "100k shots ([O]); 95% UB for 0-error runs ([B] 200, [M] 20k)"
-        : "100k–150k shots ([O])";
+        .join(" -> ");
+      const extActive = ["R", "T", "L"].filter((d) => state.activeDecoders.includes(d)).map((d) => `[${d}]`);
+      const extSuffix = extActive.length > 0 ? ` · Standalone: ${extActive.join(", ")}` : "";
       const titleStr =
         state.yNorm === "per_logical"
-          ? `Per-Round Per-Logical LER (÷k) vs. Decode CPU Time per Round (${chainLabel} · ${shotsDesc})`
-          : `Logical Error Rate per Round vs. Decode CPU Time per Round (${chainLabel} · ${shotsDesc})`;
+          ? `Per-Round Per-Logical LER (÷k) vs. Decode CPU Time per Round (Arrows: ${chainLabel}${extSuffix})`
+          : `Logical Error Rate per Round vs. Decode CPU Time per Round (Arrows: ${chainLabel}${extSuffix})`;
       ctx.fillText(titleStr, padL, 22);
 
       // Clip plot area
@@ -1075,84 +1340,162 @@
           ctx.stroke();
         }
       }
+      const hasSatTradeoff = pts.some((p) => !isZeroErrRec(p) && Number(p.p_shot || 0) >= 0.5);
+      if (hasSatTradeoff) {
+        const ySat = mapY(0.5);
+        if (ySat >= padT && ySat <= padT + plotH) {
+          ctx.save();
+          ctx.strokeStyle = "#94a3b8";
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(padL, ySat);
+          ctx.lineTo(padL + plotW, ySat);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
 
-      // Draw arrows & points per code
+      // Pixel positions of every drawn point, used to bend arrows away from markers they would cross.
+      const allPtPos = [];
       state.activeCodes.forEach((cTag) => {
-        const chainIds = ["B", "G", "M", "O"].filter((d) => {
+        state.activeDecoders.forEach((dId) => {
+          const r = byKey[`${cTag}__${dId}`];
+          if (shouldOmitTradeoffPoint(cTag, r)) return;
+          allPtPos.push({ cTag, dId, x: mapX(r.time_per_round), y: mapY(r[yKey]) });
+        });
+      });
+
+      // Draw arrows ONLY along our decoders [B] -> [G] -> [M] -> [O] -> [O+] (never [R], [T], or [L])
+      state.activeCodes.forEach((cTag) => {
+        const chainIds = ["B", "G", "M", "O", "O+"].filter((d) => {
           if (!state.activeDecoders.includes(d)) return false;
           const rec = byKey[`${cTag}__${d}`];
           return !shouldOmitTradeoffPoint(cTag, rec);
         });
-        const chainColors = { B: "#202124", G: "#1967D2", M: "#008080", O: "#008080" };
+        const chainColors = { B: "#202124", G: "#1967D2", M: "#008080", O: "#008080", "O+": "#D97706" };
         for (let i = 0; i < chainIds.length - 1; i++) {
           const r0 = byKey[`${cTag}__${chainIds[i]}`];
           const r1 = byKey[`${cTag}__${chainIds[i + 1]}`];
           if (r0 && r1) {
-            drawArrowhead(
-              ctx,
-              mapX(r0.time_per_round),
-              mapY(r0[yKey]),
-              mapX(r1.time_per_round),
-              mapY(r1[yKey]),
-              chainColors[chainIds[i]] || "#5f6368",
-              1.9
+            const x0 = mapX(r0.time_per_round);
+            const y0 = mapY(r0[yKey]);
+            const x1 = mapX(r1.time_per_round);
+            const y1 = mapY(r1[yKey]);
+            const sx = x1 - x0;
+            const sy = y1 - y0;
+            const obstacles = allPtPos.filter(
+              (o) => !(o.cTag === cTag && (o.dId === chainIds[i] || o.dId === chainIds[i + 1]))
             );
+            // Minimum distance from the (possibly bent) arrow path to any other marker.
+            const clearance = (b) => {
+              const cxp = (x0 + x1) / 2 + b * sy;
+              const cyp = (y0 + y1) / 2 - b * sx;
+              let best = Infinity;
+              for (let k = 0; k <= 20; k++) {
+                const t = 0.12 + (0.76 * k) / 20;
+                const px = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * cxp + t * t * x1;
+                const py = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * cyp + t * t * y1;
+                obstacles.forEach((o) => {
+                  best = Math.min(best, Math.hypot(o.x - px, o.y - py));
+                });
+              }
+              return best;
+            };
+            let bend = 0;
+            if (obstacles.length > 0 && clearance(0) < 22) {
+              let bestScore = -1;
+              [0, -0.2, 0.2, -0.35, 0.35, -0.5, 0.5].forEach((b) => {
+                const c = clearance(b);
+                if (c > bestScore + 0.5) {
+                  bestScore = c;
+                  bend = b;
+                }
+              });
+            }
+            drawArrowhead(ctx, x0, y0, x1, y1, chainColors[chainIds[i]] || "#5f6368", 1.9, bend);
           }
         }
 
-        // Draw points
+        // Draw points (including standalone [R] and [T])
         state.activeDecoders.forEach((dId) => {
           const r = byKey[`${cTag}__${dId}`];
           if (shouldOmitTradeoffPoint(cTag, r)) return;
           const cx = mapX(r.time_per_round);
           const cy = mapY(r[yKey]);
-          const ubPoint = isZeroErr(r);
-          const clampBottom =
-            ubPoint ||
-            (r.num_errors <= 6 && r.num_shots >= 5000 && r[yKey] <= minY * 25.0) ||
-            r[yKey] - r.ler_err_minus <= minY;
-          const yLo = mapY(clampBottom ? minY : Math.max(minY, r[yKey] - r.ler_err_minus));
-          const yHi = ubPoint ? cy : mapY(r[yKey] + r.ler_err_plus);
+          const ubPoint = isZeroErrRec(r);
+          const lowStat = isLowStatRec(r);
 
-          // Error bar (dashed downward to axis floor if 0-error 95% upper bound)
-          ctx.save();
-          ctx.strokeStyle = r.fill_color === "#f5c242" ? "#d99b00" : r.fill_color;
-          ctx.lineWidth = 1.4;
           if (ubPoint) {
-            ctx.setLineDash([4, 3]);
+            // Zero-error upper bound: down-pointing caret/triangle at 95% UB, no bar.
+            ctx.strokeStyle = r.ring_color;
+            ctx.lineWidth = 2.4;
+            drawMarkerShape(ctx, "v", cx, cy, 8.8);
+            ctx.stroke();
+
+            ctx.fillStyle = r.fill_color;
+            ctx.strokeStyle = "#202124";
+            ctx.lineWidth = 1.0;
+            drawMarkerShape(ctx, "v", cx, cy, 5.8);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            const clampBottom =
+              (getErrCount(r) <= 6 && r.num_shots >= 5000 && r[yKey] <= minY * 25.0) ||
+              r[yKey] - r.ler_err_minus <= minY;
+            const yLo = mapY(clampBottom ? minY : Math.max(minY, r[yKey] - r.ler_err_minus));
+            const yHi = mapY(r[yKey] + r.ler_err_plus);
+
+            ctx.save();
+            ctx.strokeStyle = r.fill_color === "#f5c242" ? "#d99b00" : r.fill_color;
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(cx, yHi);
+            ctx.lineTo(cx, yLo);
+            ctx.stroke();
+            ctx.restore();
+
+            // Outer decoder ring
+            ctx.strokeStyle = r.ring_color;
+            ctx.lineWidth = 2.6;
+            drawMarkerShape(ctx, r.marker, cx, cy, 8.8);
+            ctx.stroke();
+
+            // Inner code marker (hollow for 1-4 errors, filled for >=5 errors)
+            ctx.fillStyle = lowStat ? "#ffffff" : r.fill_color;
+            ctx.strokeStyle = "#202124";
+            ctx.lineWidth = lowStat ? 1.5 : 1.0;
+            drawMarkerShape(ctx, r.marker, cx, cy, 5.6);
+            ctx.fill();
+            ctx.stroke();
+            if (Number(r.p_shot || 0) >= 0.5) {
+              ctx.save();
+              ctx.strokeStyle = "#111111";
+              ctx.lineWidth = 1.7;
+              ctx.beginPath();
+              ctx.moveTo(cx - 3.5, cy - 3.5);
+              ctx.lineTo(cx + 3.5, cy + 3.5);
+              ctx.moveTo(cx + 3.5, cy - 3.5);
+              ctx.lineTo(cx - 3.5, cy + 3.5);
+              ctx.stroke();
+              ctx.restore();
+            }
           }
-          ctx.beginPath();
-          ctx.moveTo(cx, yHi);
-          ctx.lineTo(cx, yLo);
-          ctx.stroke();
-          ctx.restore();
 
-          // Outer decoder ring
-          ctx.strokeStyle = r.ring_color;
-          ctx.lineWidth = 2.6;
-          drawMarkerShape(ctx, r.marker, cx, cy, 8.8);
-          ctx.stroke();
-
-          // Inner code marker
-          ctx.fillStyle = r.fill_color;
-          ctx.strokeStyle = "#202124";
-          ctx.lineWidth = 1.0;
-          drawMarkerShape(ctx, r.marker, cx, cy, 5.6);
-          ctx.fill();
-          ctx.stroke();
-
-          // Badge letter
-          const bx = cx + 10;
-          const by = cy - 10;
+          // Badge letter (offset [R], [T], [L] to the left; [O+] below-right to separate from [O])
+          const isExt = dId === "R" || dId === "T" || dId === "L";
+          const bx = cx + (isExt ? -10 : 10);
+          const by = cy + (dId === "T" || dId === "L" || dId === "O+" ? 10 : -10);
+          const badgeR = dId.length > 1 ? 8.2 : 7.2;
           ctx.fillStyle = r.ring_color;
           ctx.beginPath();
-          ctx.arc(bx, by, 7.2, 0, Math.PI * 2);
+          ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = "#ffffff";
           ctx.lineWidth = 1.1;
           ctx.stroke();
           ctx.fillStyle = "#ffffff";
-          ctx.font = "700 8.5px 'Google Sans', sans-serif";
+          ctx.font = `${dId.length > 1 ? "700 7.4px" : "700 8.5px"} 'Google Sans', sans-serif`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText(dId, bx, by + 0.5);
@@ -1172,6 +1515,78 @@
       ctx.strokeStyle = "#202124";
       ctx.lineWidth = 1.25;
       ctx.strokeRect(padL, padT, plotW, plotH);
+
+      // Low-statistics (and saturation) legend note
+      ctx.save();
+      ctx.font = "500 9.0px 'Google Sans', sans-serif";
+      const noteText = hasSatTradeoff
+        ? `${LOW_STAT_NOTE} · ×: saturated (p_shot ≥ 0.5)`
+        : LOW_STAT_NOTE;
+      const noteW = ctx.measureText(noteText).width + 18;
+      const noteX = padL + plotW - noteW - 8;
+      const noteY = padT + 8;
+      ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.fillRect(noteX, noteY, noteW, 20);
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.0;
+      ctx.strokeRect(noteX, noteY, noteW, 20);
+      ctx.fillStyle = "#334155";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(noteText, noteX + 9, noteY + 10);
+      ctx.restore();
+
+      // Decoder badge legend (top-left) so [B], [G], [M], [O], [O+], [R], [T], [L] are self-explanatory
+      const legDecs = DEC_ORDER.filter((dId) => state.activeDecoders.includes(dId));
+      if (legDecs.length > 0) {
+        ctx.save();
+        ctx.font = "500 9.0px 'Google Sans', sans-serif";
+        const legItems = legDecs.map((dId) => {
+          const st = SERIES_STYLE_7.find((s) => s.id === dId);
+          const dm = dataset.decoders[dId];
+          const text = st ? st.label : (dm ? dm.short_label : `[${dId}]`);
+          const color = dm ? dm.ring_color : (st ? st.color : "#334155");
+          return { dId, text, color };
+        });
+        const maxTextW = Math.max(...legItems.map((it) => ctx.measureText(it.text).width));
+        const legW = Math.ceil(maxTextW + 34);
+        const rowH = 16;
+        const legH = legItems.length * rowH + 10;
+        const legX = padL + 8;
+        const legY = legX + legW + 8 > noteX ? noteY + 26 : padT + 8;
+
+        ctx.fillStyle = "rgba(255, 255, 255, 0.93)";
+        ctx.fillRect(legX, legY, legW, legH);
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 1.0;
+        ctx.strokeRect(legX, legY, legW, legH);
+
+        legItems.forEach((it, idx) => {
+          const ry = legY + 5 + rowH * (idx + 0.5);
+          const bx = legX + 14;
+          const legR = it.dId.length > 1 ? 7.3 : 6.5;
+          ctx.fillStyle = it.color;
+          ctx.beginPath();
+          ctx.arc(bx, ry, legR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+
+          ctx.fillStyle = "#ffffff";
+          ctx.font = `${it.dId.length > 1 ? "700 6.8px" : "700 7.8px"} 'Google Sans', sans-serif`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(it.dId, bx, ry + 0.4);
+
+          ctx.fillStyle = "#202124";
+          ctx.font = "500 9.0px 'Google Sans', sans-serif";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(it.text, legX + 26, ry);
+        });
+        ctx.restore();
+      }
 
       ctx.fillStyle = "#3c4043";
       ctx.font = "500 10px 'Google Sans', 'Space Mono', sans-serif";
@@ -1219,90 +1634,208 @@
       ctx.restore();
     }
 
-    function drawHyperbolic(ctx, W, H) {
-      const padL = 68;
-      const padR = 26;
-      const padT = 38;
-      const padB = 52;
-      const plotW = Math.max(120, W - padL - padR);
-      const plotH = Math.max(120, H - padT - padB);
+    /**
+     * Builds the CPU Time series across available sizes from view_configs.size_scaling.
+     * Records flagged `projected` are drawn as projections. Sizes beyond the largest
+     * measured size are extrapolated with a power law in detector count, fitted to
+     * measured points (requires two or more measured sizes).
+     */
+    function getSizeScalingTimePtsForDecoder(decId) {
+      const circuitsMap = dataset.circuits || {};
+      const viewConfigs = getViewConfigs(dataset);
+      const ssCfg = viewConfigs.size_scaling || {};
+      const tags = Array.isArray(ssCfg.tags)
+        ? ssCfg.tags.filter((t) => circuitsMap[t])
+        : Object.keys(circuitsMap).filter((t) => circuitsMap[t] && circuitsMap[t].is_public === false && circuitsMap[t].iter !== undefined);
+      const detCounts = Object.assign({}, ssCfg.det_counts || {});
+      tags.forEach((t) => {
+        if (!detCounts[t] && circuitsMap[t] && circuitsMap[t].num_detectors) {
+          detCounts[t] = circuitsMap[t].num_detectors;
+        }
+      });
 
-      const tags = state.activeCodes.filter((c) => c.startsWith("hyp_"));
+      const out = [];
+      const fitPts = [];
+      let lastMeasuredIdx = -1;
+      tags.forEach((t, tIdx) => {
+        const rec = byKey[`${t}__${decId}`];
+        if (rec && rec.time_per_round && rec.time_per_round > 0) {
+          const isProj = Boolean(rec.projected || rec.is_projected);
+          out.push({ tag: t, tIdx, val: rec.time_per_round, isProjected: isProj, rec });
+          if (!isProj && detCounts[t]) fitPts.push([Math.log(detCounts[t]), Math.log(rec.time_per_round)]);
+          lastMeasuredIdx = tIdx;
+        }
+      });
+
+      if (decId !== "O" && decId !== "O+" && fitPts.length >= 2) {
+        const n = fitPts.length;
+        const mx = fitPts.reduce((a, p) => a + p[0], 0) / n;
+        const my = fitPts.reduce((a, p) => a + p[1], 0) / n;
+        let sxy = 0;
+        let sxx = 0;
+        fitPts.forEach((p) => {
+          sxy += (p[0] - mx) * (p[1] - my);
+          sxx += (p[0] - mx) * (p[0] - mx);
+        });
+        const slope = sxx > 0 ? sxy / sxx : 1.0;
+        const icpt = my - slope * mx;
+        const dm = dataset.decoders[decId] || { short_label: `[${decId}]` };
+        tags.forEach((t, tIdx) => {
+          if (tIdx <= lastMeasuredIdx || !detCounts[t]) return;
+          const tVal = Math.exp(icpt + slope * Math.log(detCounts[t]));
+          const cm = circuitsMap[t] || { k: 0, title_label: t };
+          out.push({
+            tag: t,
+            tIdx,
+            val: tVal,
+            isProjected: true,
+            rec: {
+              tag: t,
+              title_label: cm.title_label,
+              decoder_id: decId,
+              decoder_short: `${dm.short_label} (projected)`,
+              p: 0.001,
+              d: "n/a",
+              r: cm.r || 16,
+              k: cm.k,
+              num_shots: 0,
+              num_errors: 0,
+              ler: 0,
+              ler_per_logical: 0,
+              ler_upper_bound: true,
+              time_per_round: tVal,
+              time_per_shot: tVal * (cm.r || 16),
+              projected: true,
+              json_source: ssCfg.fit_note || "power-law fit to measured timings",
+              command_line: `# Projected: t_round ~ N_det^${slope.toFixed(2)} fitted to measured sizes (N_det=${detCounts[t]})`
+            }
+          });
+        });
+        out.sort((a, b) => a.tIdx - b.tIdx);
+      }
+      return out;
+    }
+
+    function drawSizeScaling(ctx, W, H) {
+      const padL = 66;
+      const padR = 20;
+      const padT = 22;
+      const gapMid = 34;
+      const padB = 38;
+      const plotW = Math.max(160, W - padL - padR);
+      const subH = Math.max(92, (H - padT - padB - gapMid) / 2);
+      const topY0 = padT;
+      const botY0 = padT + subH + gapMid;
+
+      const circuitsMap = dataset.circuits || {};
+      const viewConfigs = getViewConfigs(dataset);
+      const ssCfg = viewConfigs.size_scaling || {};
+      const allScaleTags = Array.isArray(ssCfg.tags)
+        ? ssCfg.tags.filter((c) => circuitsMap[c])
+        : Object.keys(circuitsMap).filter((c) => circuitsMap[c] && circuitsMap[c].is_public === false && circuitsMap[c].iter !== undefined);
+      const tags = allScaleTags.filter((c) => state.activeCodes.includes(c));
       if (tags.length === 0) return;
+      const ssDecOrder = Array.isArray(ssCfg.decoders) ? ssCfg.decoders : SIZE_SCALING_DEC_ORDER;
 
       const isLogical = state.yNorm === "per_logical";
       const yKey = isLogical ? "ler_per_logical" : "ler";
       const sigKey = isLogical ? "ler_per_logical_1sigma" : "ler_1sigma";
 
-      const minY = isLogical ? 6e-8 : 6e-6;
-      const maxY = isLogical ? 1.2e-3 : 1.0e-2;
+      const topVals = [];
+      ssDecOrder.forEach((dId) => {
+        if (!state.activeDecoders.includes(dId)) return;
+        tags.forEach((t) => {
+          const rec = byKey[`${t}__${dId}`];
+          if (!rec || rec.projected || !(rec.num_shots > 0) || !(rec[yKey] > 0)) return;
+          if (!isZeroErrRec(rec) && rec.p_shot >= 0.5) return;
+          const v = rec[yKey];
+          const s = isZeroErrRec(rec) ? 0 : (rec[sigKey] || 0);
+          if (v > 0) topVals.push(v, v + s);
+        });
+      });
+      const minYTop = topVals.length > 0 ? Math.min(...topVals) * 0.3 : (isLogical ? 6e-8 : 6e-6);
+      const maxYTop = topVals.length > 0 ? Math.max(...topVals) * 2.5 : (isLogical ? 2.0e-3 : 2.0e-2);
 
-      function mapY(val) {
-        const t = (Math.log10(Math.max(minY, val)) - Math.log10(minY)) / (Math.log10(maxY) - Math.log10(minY));
-        return padT + plotH - t * plotH;
+      function mapYTop(val) {
+        const clamped = Math.max(minYTop, Math.min(maxYTop, val));
+        const t = (Math.log10(clamped) - Math.log10(minYTop)) / (Math.log10(maxYTop) - Math.log10(minYTop));
+        return topY0 + subH - t * subH;
       }
 
+      const groupW = plotW / tags.length;
+      const xPosForIdx = (idx) => padL + groupW * (idx + 0.5);
+
       ctx.fillStyle = "#202124";
-      ctx.font = "600 12.5px 'Google Sans', 'DM Sans', sans-serif";
+      ctx.font = "600 11.5px 'Google Sans', 'DM Sans', sans-serif";
       ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
       ctx.fillText(
         isLogical
-          ? "Hyperbolic Octagon Cat-Flagged Circuits: Per-Logical LER (±1σ · 102k shots iter≤58, 24k iter=109, 1M AQ)"
-          : "Hyperbolic Octagon Cat-Flagged Circuits: Block LER vs. AlphaQubit (±1σ · 102k shots iter≤58, 24k iter=109, 1M AQ)",
+          ? (ssCfg.panel_a_logical || "(a) Per-Logical LER (÷k) vs. Circuit Size (±1σ · AQ vs. [O] / [O+])")
+          : (ssCfg.panel_a_block || "(a) Block LER per Round vs. Circuit Size (±1σ · AQ vs. [O] / [O+])"),
         padL,
-        22
+        topY0 - 4
       );
 
-      // Horizontal & vertical gridlines (Quantum AI template style)
-      ctx.strokeStyle = "#ebecef";
-      ctx.lineWidth = 1;
-      for (let e = -7; e <= -2; e++) {
-        const gy = mapY(Math.pow(10, e));
-        if (gy >= padT && gy <= padT + plotH) {
+      for (let e = Math.floor(Math.log10(minYTop)); e <= Math.ceil(Math.log10(maxYTop)); e++) {
+        const gy = mapYTop(Math.pow(10, e));
+        if (gy >= topY0 - 1 && gy <= topY0 + subH + 1) {
+          ctx.strokeStyle = "#ebecef";
+          ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(padL, gy);
           ctx.lineTo(padL + plotW, gy);
           ctx.stroke();
 
           ctx.fillStyle = "#3c4043";
-          ctx.font = "500 10px 'Google Sans', 'Space Mono', sans-serif";
+          ctx.font = "500 9.5px 'Google Sans', 'Space Mono', sans-serif";
           ctx.textAlign = "right";
           ctx.textBaseline = "middle";
-          ctx.fillText(`10^${e}`, padL - 7, gy);
+          ctx.fillText(`10^${e}`, padL - 6, gy);
         }
       }
 
-      const groupW = plotW / tags.length;
       tags.forEach((t, tIdx) => {
-        const gx = padL + groupW * (tIdx + 0.5);
+        const gx = xPosForIdx(tIdx);
         ctx.strokeStyle = "#f1f3f4";
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(gx, padT);
-        ctx.lineTo(gx, padT + plotH);
+        ctx.moveTo(gx, topY0);
+        ctx.lineTo(gx, topY0 + subH);
         ctx.stroke();
       });
 
-      const decSeries = [
-        { id: "AQ", label: "AQ Baseline (AlphaQubit)", color: "#202124", shape: "D", dash: [6, 4], jitter: 0 },
-        { id: "O", label: "[O] Tesseract-BP-OSD (Ours)", color: "#008080", shape: "s", dash: [], jitter: 0 }
-      ].filter((s) => state.activeDecoders.includes(s.id));
+      const lerSeries = SERIES_STYLE_7.filter(
+        (s) => state.activeDecoders.includes(s.id) && ssDecOrder.includes(s.id)
+      );
 
-      // First pass: draw connecting lines for each decoder series
-      decSeries.forEach((s) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, topY0, plotW, subH);
+      ctx.clip();
+
+      const drawnLerSeries = [];
+      const scaleUbPts = [];
+      lerSeries.forEach((s) => {
         const pts = [];
         tags.forEach((t, tIdx) => {
           const rec = byKey[`${t}__${s.id}`];
-          if (!rec) return;
-          const px = padL + groupW * (tIdx + 0.5) + s.jitter;
-          const py = mapY(rec[yKey]);
-          pts.push({ x: px, y: py, rec, t });
+          if (!rec || rec.projected || !(rec.num_shots > 0) || !(rec[yKey] > 0)) return;
+          const px = xPosForIdx(tIdx);
+          const py = mapYTop(rec[yKey]);
+          if (isZeroErrRec(rec)) {
+            scaleUbPts.push({ x: px, y: py, val: rec[yKey], color: s.color, rec });
+          } else if (rec.p_shot < 0.5) {
+            pts.push({ x: px, y: py, rec, t });
+          }
         });
+        if (pts.length === 0) return;
+        drawnLerSeries.push(s);
 
         if (pts.length > 1) {
           ctx.save();
           ctx.strokeStyle = s.color;
-          ctx.lineWidth = s.id === "O" ? 2.5 : 2.1;
+          ctx.lineWidth = s.id === "O" || s.id === "O+" ? 2.6 : 2.1;
           ctx.setLineDash(s.dash);
           ctx.beginPath();
           pts.forEach((pt, idx) => {
@@ -1312,127 +1845,360 @@
           ctx.stroke();
           ctx.restore();
         }
-      });
 
-      // Second pass: draw ±1σ error bars with caps, markers, and concise ratio annotations
-      decSeries.forEach((s) => {
-        tags.forEach((t, tIdx) => {
-          const rec = byKey[`${t}__${s.id}`];
-          if (!rec) return;
-          const px = padL + groupW * (tIdx + 0.5) + s.jitter;
+        pts.forEach((pt) => {
+          const rec = pt.rec;
           const val = rec[yKey];
-          const py = mapY(val);
-          const yTop = mapY(val + rec[sigKey]);
-          const yBot = mapY(Math.max(minY, val - rec[sigKey]));
+          const sig = rec[sigKey] || 0;
+          const yTop = mapYTop(val + sig);
+          const yBot = mapYTop(Math.max(minYTop, val - sig));
+          const lowStat = isLowStatRec(rec);
 
-          // Error bar + horizontal caps
           ctx.strokeStyle = s.color;
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.moveTo(px, yTop);
-          ctx.lineTo(px, yBot);
-          ctx.moveTo(px - 4.5, yTop);
-          ctx.lineTo(px + 4.5, yTop);
-          ctx.moveTo(px - 4.5, yBot);
-          ctx.lineTo(px + 4.5, yBot);
+          ctx.moveTo(pt.x, yTop);
+          ctx.lineTo(pt.x, yBot);
+          ctx.moveTo(pt.x - 4, yTop);
+          ctx.lineTo(pt.x + 4, yTop);
+          ctx.moveTo(pt.x - 4, yBot);
+          ctx.lineTo(pt.x + 4, yBot);
           ctx.stroke();
 
-          // Marker with white halo
-          ctx.fillStyle = "#ffffff";
-          drawMarkerShape(ctx, s.shape, px, py, 6.8);
-          ctx.fill();
+          if (lowStat) {
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = s.color;
+            ctx.lineWidth = 1.9;
+            drawMarkerShape(ctx, s.shape, pt.x, pt.y, 5.4);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = "#ffffff";
+            drawMarkerShape(ctx, s.shape, pt.x, pt.y, 6.2);
+            ctx.fill();
 
-          ctx.fillStyle = s.color;
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.2;
-          drawMarkerShape(ctx, s.shape, px, py, 5.4);
-          ctx.fill();
-          ctx.stroke();
+            ctx.fillStyle = s.color;
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.1;
+            drawMarkerShape(ctx, s.shape, pt.x, pt.y, 5.0);
+            ctx.fill();
+            ctx.stroke();
+          }
 
           hitTargets.push({
-            x: px,
-            y: py,
-            r: 14,
+            x: pt.x,
+            y: pt.y,
+            r: 12,
             isRect: false,
             record: rec
           });
         });
       });
 
-      // Outer plot frame
-      ctx.strokeStyle = "#202124";
-      ctx.lineWidth = 1.25;
-      ctx.strokeRect(padL, padT, plotW, plotH);
+      if (scaleUbPts.length > 0) {
+        const uxList = ubXOffsets(scaleUbPts, 10);
+        scaleUbPts.forEach((pt, idx) => {
+          const ux = uxList[idx];
+          ctx.save();
+          ctx.fillStyle = pt.color;
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.0;
+          drawMarkerShape(ctx, "v", ux, pt.y, 5.8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+          hitTargets.push({
+            x: ux,
+            y: pt.y,
+            r: 11,
+            isRect: false,
+            record: pt.rec
+          });
+        });
+      }
 
-      // In-canvas dashed-border legend box (Google Quantum AI Slide 49 style)
-      const legX = padL + 14;
-      const legY = padT + plotH - (decSeries.length * 19 + 14);
-      const legW = 212;
-      const legH = decSeries.length * 19 + 8;
-      ctx.save();
-      ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
-      ctx.fillRect(legX, legY, legW, legH);
-      ctx.strokeStyle = "#9aa0a6";
-      ctx.lineWidth = 1.1;
-      ctx.setLineDash([4, 3]);
-      ctx.strokeRect(legX, legY, legW, legH);
-      ctx.setLineDash([]);
-
-      decSeries.forEach((s, idx) => {
-        const ry = legY + 13 + idx * 19;
-        ctx.save();
-        ctx.strokeStyle = s.color;
-        ctx.lineWidth = 2.0;
-        ctx.setLineDash(s.dash);
-        ctx.beginPath();
-        ctx.moveTo(legX + 10, ry);
-        ctx.lineTo(legX + 32, ry);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.fillStyle = s.color;
-        drawMarkerShape(ctx, s.shape, legX + 21, ry, 4.2);
-        ctx.fill();
-
-        ctx.fillStyle = "#202124";
-        ctx.font = "500 10px 'Google Sans', sans-serif";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.fillText(s.label, legX + 40, ry);
-      });
       ctx.restore();
 
-      // X-axis tick marks & labels
+      ctx.strokeStyle = "#202124";
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(padL, topY0, plotW, subH);
+
+      // Legend for Panel (a)
+      if (drawnLerSeries.length > 0) {
+        ctx.font = "500 8.5px 'Google Sans', sans-serif";
+        const noteW = ctx.measureText(LOW_STAT_NOTE).width + 16;
+        const legX = padL + 10;
+        const legH = drawnLerSeries.length * 16 + 24;
+        const legY = topY0 + subH - legH - 6;
+        const legW = Math.max(215, noteW);
+        ctx.save();
+        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.fillRect(legX, legY, legW, legH);
+        ctx.strokeStyle = "#9aa0a6";
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(legX, legY, legW, legH);
+        ctx.setLineDash([]);
+
+        drawnLerSeries.forEach((s, idx) => {
+          const ry = legY + 11 + idx * 16;
+          ctx.save();
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 2.0;
+          ctx.setLineDash(s.dash);
+          ctx.beginPath();
+          ctx.moveTo(legX + 8, ry);
+          ctx.lineTo(legX + 28, ry);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.fillStyle = s.color;
+          drawMarkerShape(ctx, s.shape, legX + 18, ry, 3.8);
+          ctx.fill();
+
+          ctx.fillStyle = "#202124";
+          ctx.font = "500 9.2px 'Google Sans', sans-serif";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(s.label, legX + 34, ry);
+        });
+        ctx.fillStyle = "#475569";
+        ctx.font = "500 8.4px 'Google Sans', sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(LOW_STAT_NOTE, legX + 8, legY + 11 + drawnLerSeries.length * 16);
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.fillStyle = "#202124";
+      ctx.font = "500 10.5px 'Google Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.translate(14, topY0 + subH / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(isLogical ? "Logical LER / Rnd (÷k)" : "Block LER / Rnd", 0, 0);
+      ctx.restore();
+
+      // -----------------------------------------------------------------------
+      // PANEL (b) - BOTTOM: Decode CPU Time per Round (Measured + Projected)
+      // -----------------------------------------------------------------------
+      ctx.fillStyle = "#202124";
+      ctx.font = "600 11.5px 'Google Sans', 'DM Sans', sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(
+        "(b) Decode CPU Time per Round (seconds) vs. Circuit Size (Solid = Measured, Dashed/Hollow = Projected)",
+        padL,
+        botY0 - 4
+      );
+
+      const timeDecList = ["B", "G", "M", "R", "O", "O+", "L"].filter((d) => state.activeDecoders.includes(d));
+      const timeSeriesMap = {};
+      const allTimeVals = [];
+      timeDecList.forEach((dId) => {
+        const pts = getSizeScalingTimePtsForDecoder(dId).filter((pt) => tags.includes(pt.tag));
+        timeSeriesMap[dId] = pts;
+        pts.forEach((pt) => allTimeVals.push(pt.val));
+      });
+
+      const minTime = allTimeVals.length > 0 ? Math.min(...allTimeVals) * 0.45 : 1e-4;
+      const maxTime = allTimeVals.length > 0 ? Math.max(...allTimeVals) * 2.5 : 1e4;
+
+      function mapYBot(v) {
+        const clamped = Math.max(minTime, Math.min(maxTime, v));
+        const t = (Math.log10(clamped) - Math.log10(minTime)) / (Math.log10(maxTime) - Math.log10(minTime));
+        return botY0 + subH - t * subH;
+      }
+
+      const minTimeExp = Math.floor(Math.log10(minTime));
+      const maxTimeExp = Math.ceil(Math.log10(maxTime));
+      for (let e = minTimeExp; e <= maxTimeExp; e++) {
+        const gy = mapYBot(Math.pow(10, e));
+        if (gy >= botY0 - 1 && gy <= botY0 + subH + 1) {
+          ctx.strokeStyle = "#ebecef";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(padL, gy);
+          ctx.lineTo(padL + plotW, gy);
+          ctx.stroke();
+
+          ctx.fillStyle = "#3c4043";
+          ctx.font = "500 9.5px 'Google Sans', 'Space Mono', sans-serif";
+          ctx.textAlign = "right";
+          ctx.textBaseline = "middle";
+          ctx.fillText(`10^${e}`, padL - 6, gy);
+        }
+      }
+
+      tags.forEach((t, tIdx) => {
+        const gx = xPosForIdx(tIdx);
+        ctx.strokeStyle = "#f1f3f4";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(gx, botY0);
+        ctx.lineTo(gx, botY0 + subH);
+        ctx.stroke();
+      });
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, botY0, plotW, subH);
+      ctx.clip();
+
+      const timeStyles = SERIES_STYLE_7.filter((s) => timeDecList.includes(s.id));
+      timeStyles.forEach((s) => {
+        const pts = timeSeriesMap[s.id] || [];
+        if (pts.length === 0) return;
+
+        // Draw segments (solid if both endpoints are measured, dashed if target is projected)
+        for (let i = 0; i < pts.length - 1; i++) {
+          const p0 = pts[i];
+          const p1 = pts[i + 1];
+          const x0 = xPosForIdx(tags.indexOf(p0.tag));
+          const y0 = mapYBot(p0.val);
+          const x1 = xPosForIdx(tags.indexOf(p1.tag));
+          const y1 = mapYBot(p1.val);
+
+          ctx.save();
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = s.id === "O" || s.id === "O+" ? 2.6 : 2.0;
+          ctx.setLineDash(p1.isProjected || p0.isProjected ? [5, 3] : []);
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Draw markers (filled if measured, hollow/open if projected)
+        pts.forEach((pt) => {
+          const px = xPosForIdx(tags.indexOf(pt.tag));
+          const py = mapYBot(pt.val);
+          ctx.save();
+          if (pt.isProjected) {
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = s.color;
+            ctx.lineWidth = 2.0;
+            drawMarkerShape(ctx, s.shape, px, py, 5.2);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = "#ffffff";
+            drawMarkerShape(ctx, s.shape, px, py, 5.8);
+            ctx.fill();
+            ctx.fillStyle = s.color;
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.0;
+            drawMarkerShape(ctx, s.shape, px, py, 4.6);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          hitTargets.push({
+            x: px,
+            y: py,
+            r: 11,
+            isRect: false,
+            record: pt.rec
+          });
+        });
+      });
+
+      ctx.restore();
+
+      ctx.strokeStyle = "#202124";
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(padL, botY0, plotW, subH);
+
+      // Legend for Panel (b)
+      if (timeStyles.length > 0) {
+        const cols = 2;
+        const rows = Math.ceil(timeStyles.length / cols);
+        const colW = 184;
+        const rowH = 14.5;
+        const legW = cols * colW + 10;
+        const legH = rows * rowH + 8;
+        const legX = padL + 10;
+        const legY = botY0 + 6;
+
+        ctx.save();
+        ctx.fillStyle = "rgba(255, 255, 255, 0.93)";
+        ctx.fillRect(legX, legY, legW, legH);
+        ctx.strokeStyle = "#9aa0a6";
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(legX, legY, legW, legH);
+        ctx.setLineDash([]);
+
+        timeStyles.forEach((s, idx) => {
+          const cIdx = Math.floor(idx / rows);
+          const rIdx = idx % rows;
+          const ix = legX + 6 + cIdx * colW;
+          const iy = legY + 10 + rIdx * rowH;
+          const hasProj = (timeSeriesMap[s.id] || []).some((p) => p.isProjected);
+
+          ctx.save();
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash(hasProj ? [4, 2] : []);
+          ctx.beginPath();
+          ctx.moveTo(ix, iy);
+          ctx.lineTo(ix + 20, iy);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.fillStyle = hasProj ? "#ffffff" : s.color;
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 1.5;
+          drawMarkerShape(ctx, s.shape, ix + 10, iy, 3.6);
+          ctx.fill();
+          if (hasProj) ctx.stroke();
+
+          ctx.fillStyle = "#202124";
+          ctx.font = "500 8.6px 'Google Sans', sans-serif";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(hasProj ? `${s.short} (meas.+proj.)` : `${s.short} (measured)`, ix + 24, iy);
+        });
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.fillStyle = "#202124";
+      ctx.font = "500 10.5px 'Google Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.translate(14, botY0 + subH / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText("CPU Time / Round (s)", 0, 0);
+      ctx.restore();
+
+      // Shared X-axis tick marks & labels
       tags.forEach((t, tIdx) => {
         const cm = dataset.circuits[t];
-        const cx = padL + groupW * (tIdx + 0.5);
+        const cx = xPosForIdx(tIdx);
         ctx.strokeStyle = "#202124";
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.moveTo(cx, padT + plotH);
-        ctx.lineTo(cx, padT + plotH + 4);
+        ctx.moveTo(cx, botY0 + subH);
+        ctx.lineTo(cx, botY0 + subH + 4);
         ctx.stroke();
 
         ctx.fillStyle = "#202124";
-        ctx.font = "600 10.5px 'Google Sans', sans-serif";
+        ctx.font = "600 9.8px 'Google Sans', sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
-        ctx.fillText(`iter=${cm.iter} (n=${cm.n}, k=${cm.k})`, cx, padT + plotH + 8);
+        const xTickLbl = cm && cm.iter !== undefined && cm.iter !== null
+          ? `iter=${cm.iter} (n=${cm.n}, k=${cm.k})`
+          : ((cm && cm.short_label) || t);
+        ctx.fillText(xTickLbl, cx, botY0 + subH + 6);
       });
 
-      // Y-axis label
-      ctx.save();
       ctx.fillStyle = "#202124";
-      ctx.font = "500 11.5px 'Google Sans', sans-serif";
+      ctx.font = "500 11px 'Google Sans', sans-serif";
       ctx.textAlign = "center";
-      ctx.translate(15, padT + plotH / 2);
-      ctx.rotate(-Math.PI / 2);
-      ctx.fillText(
-        isLogical ? "Per-Round Per-Logical LER (÷k)" : "Per-Round Block LER",
-        0,
-        0
-      );
-      ctx.restore();
+      ctx.textBaseline = "bottom";
+      ctx.fillText(ssCfg.x_axis_label || "Circuit Size", padL + plotW / 2, H - 3);
     }
 
     function drawStageBreakdown(ctx, W, H) {
@@ -1444,24 +2210,25 @@
       const panelW = Math.max(100, (W - padL - padR - gapMid) / 2);
       const plotH = Math.max(100, H - padT - padB);
 
-      const tags = state.activeCodes;
+      const stageDec = state.stageDecoder || "O";
+      const tags = state.activeCodes.filter((t) => byKey[`${t}__${stageDec}`]);
       if (tags.length === 0) return;
       const allCc = tags.every((t) => t.startsWith("cc_d"));
 
       const panels = [
         {
           x0: padL,
-          title: "(a) % of Shots Resolved per Stage",
+          title: `(a) % of Shots Resolved per Stage ([${stageDec}])`,
           suffix: "_shots_pct"
         },
         {
           x0: padL + panelW + gapMid,
-          title: "(b) % of Total Decode CPU Time per Stage",
+          title: `(b) % of Total Decode CPU Time per Stage ([${stageDec}])`,
           suffix: "_cpu_pct"
         }
       ];
 
-      const stageKeys = ["stage1_bp", "stage1_osd"];
+      const stageKeys = stageDec === "O+" ? ["stage1_bp", "stage1_osd", "stage2", "stage3"] : ["stage1_bp", "stage1_osd"];
 
       panels.forEach((p) => {
         ctx.fillStyle = "#202124";
@@ -1469,7 +2236,6 @@
         ctx.textAlign = "left";
         ctx.fillText(p.title, p.x0, 22);
 
-        // Y grid (0..100%)
         [0, 20, 40, 60, 80, 100].forEach((pct) => {
           const gy = padT + plotH - (pct / 100) * plotH;
           ctx.strokeStyle = "#ebecef";
@@ -1490,7 +2256,7 @@
         const barW = Math.min(34, slotW * 0.68);
 
         tags.forEach((t, tIdx) => {
-          const rec = byKey[`${t}__O`];
+          const rec = byKey[`${t}__${stageDec}`];
           if (!rec || !rec.telemetry_ok) return;
           const cx = p.x0 + slotW * (tIdx + 0.5);
           let curBottom = 0;
@@ -1526,15 +2292,15 @@
             record: rec
           });
 
-          // X label
+          const cm = dataset.circuits[t];
           const shortName = allCc
             ? t.replace("cc_d", "d=")
-            : t
+            : (cm && cm.short_label) ||
+              t
                 .replace("cc_d", "CC d=")
                 .replace("bb_d6", "BB d=6")
                 .replace("bb_d12_gross", "Gross")
-                .replace("mitten_d10", "Mitten")
-                .replace("hyp_iter", "i=");
+                .replace("mitten_d10", "Mitten");
           ctx.fillStyle = "#202124";
           ctx.font = `600 ${tags.length > 8 ? "8.5px" : "9px"} 'Google Sans', sans-serif`;
           ctx.textAlign = "center";
@@ -1547,7 +2313,6 @@
         ctx.strokeRect(p.x0, padT, panelW, plotH);
       });
 
-      // Legend at bottom with dashed border (Quantum AI template style)
       let lx = padL;
       const ly = H - 14;
       stageKeys.forEach((sKey) => {
@@ -1565,10 +2330,7 @@
 
     /**
      * Renders a publication-grade 2-panel vertically stacked scientific chart
-     * (Top = Logical Error Rate per Round, Bottom = Decode CPU Time per Round)
-     * with shared X-axis, shaded ±1σ error bands (ctx.fill()), ±1σ error bars
-     * with horizontal caps, upper-bound ▽ triangles where num_errors == 0,
-     * and distinct markers for all 7 decoders [B], [G], [M], [O], [C], [R], [T].
+     * (Top = Logical Error Rate per Round, Bottom = Decode CPU Time per Round).
      */
     function drawStackedDualPanel(ctx, W, H, cfg) {
       const padL = 66;
@@ -1587,10 +2349,12 @@
       const loKey = isLogical ? "ler_per_logical_lo" : "ler_lo";
       const hiKey = isLogical ? "ler_per_logical_hi" : "ler_hi";
 
-      const activeSeries = SERIES_STYLE_7.filter((s) => state.activeDecoders.includes(s.id));
+      const activeSeries = SERIES_STYLE_7.filter(
+        (s) => s.id !== "AQ" && state.activeDecoders.includes(s.id)
+      );
 
-      // Gather series data for Top (LER) and Bottom (Time)
       const topSeriesPts = {};
+      const topUbPts = [];
       const botSeriesPts = {};
       const allLerVals = [];
       const allTimeVals = [];
@@ -1603,35 +2367,43 @@
           if (xVal === null || xVal === undefined || isNaN(xVal)) return;
           const xPx = cfg.mapX(xVal, padL, plotW);
 
-          // Top Subplot (LER): NEVER plot points where num_errors == 0
           const lerVal = rec[yKey];
-          const hasErrors = rec.num_errors > 0 && !rec.ler_upper_bound && lerVal && lerVal > 0;
-          if (hasErrors) {
-            let sig = rec[sigKey] || 0;
-            if (!sig && rec[hiKey] > 0 && rec[loKey] >= 0) {
-              sig = (rec[hiKey] - rec[loKey]) * 0.5;
+          if (!rec.projected && rec.num_shots > 0 && lerVal && lerVal > 0) {
+            if (isZeroErrRec(rec)) {
+              allLerVals.push(lerVal);
+              topUbPts.push({ x: xPx, xVal, val: lerVal, color: s.color, rec });
+            } else {
+              let sig = rec[sigKey] || 0;
+              if (!sig && rec[hiKey] > 0 && rec[loKey] >= 0) {
+                sig = (rec[hiKey] - rec[loKey]) * 0.5;
+              }
+              const yHi = lerVal + (sig > 0 ? sig : lerVal * 0.25);
+              const rawLo = lerVal - (sig > 0 ? sig : lerVal * 0.22);
+              const lowErrCandidate = getErrCount(rec) <= 6 && rec.num_shots >= 5000;
+              allLerVals.push(lerVal, yHi);
+              if (!lowErrCandidate && rawLo > 0) {
+                allLerVals.push(rawLo);
+              }
+              topSeriesPts[s.id].push({
+                x: xPx,
+                xVal,
+                val: lerVal,
+                hi: yHi,
+                rawLo: rawLo > 0 ? rawLo : (rec[loKey] > 0 ? rec[loKey] : 0),
+                lowErrCandidate,
+                lowStat: isLowStatRec(rec),
+                rec
+              });
             }
-            const yHi = lerVal + (sig > 0 ? sig : lerVal * 0.25);
-            const rawLo = lerVal - (sig > 0 ? sig : lerVal * 0.22);
-            const lowErrCandidate = rec.num_errors <= 6 && rec.num_shots >= 5000;
-            allLerVals.push(lerVal, yHi);
-            if (!lowErrCandidate && rawLo > 0) {
-              allLerVals.push(rawLo);
-            }
-            topSeriesPts[s.id].push({
-              x: xPx,
-              xVal,
-              val: lerVal,
-              hi: yHi,
-              rawLo: rawLo > 0 ? rawLo : (rec[loKey] > 0 ? rec[loKey] : 0),
-              lowErrCandidate,
-              rec
-            });
           }
 
-          // Bottom Subplot (Runtime): KEEP all measured points (even when num_errors == 0)
           const tVal = rec.time_per_round;
           if (tVal && tVal > 0) {
+            const isProj = Boolean(
+              rec.projected ||
+              rec.is_projected ||
+              (state.mode === "cc_scaling" && (s.id === "B" || s.id === "G") && Number(rec.num_shots) <= 64 && Number(rec.d) >= 15)
+            );
             const tSig = rec.time_1sigma > 0 ? rec.time_1sigma : tVal * 0.12;
             const tHi = tVal + tSig;
             const tLo = Math.max(tVal * 0.25, tVal - tSig);
@@ -1642,6 +2414,7 @@
               val: tVal,
               hi: tHi,
               lo: tLo,
+              isProjected: isProj,
               rec
             });
           }
@@ -1655,7 +2428,6 @@
       const minTime = allTimeVals.length > 0 ? Math.min(...allTimeVals) * 0.45 : 1e-6;
       const maxTime = allTimeVals.length > 0 ? Math.max(...allTimeVals) * 2.4 : 1.0;
 
-      // Clamp lower error bar to the bottom of the log axis for low-error-count points near the floor
       activeSeries.forEach((s) => {
         (topSeriesPts[s.id] || []).forEach((pt) => {
           const clampBottom =
@@ -1677,7 +2449,7 @@
       }
 
       // -----------------------------------------------------------------------
-      // SUBPLOT (a) — TOP: Logical Error Rate per Round
+      // SUBPLOT (a) - TOP: Logical Error Rate per Round
       // -----------------------------------------------------------------------
       ctx.fillStyle = "#202124";
       ctx.font = "600 11.5px 'Google Sans', 'DM Sans', sans-serif";
@@ -1685,7 +2457,6 @@
       ctx.textBaseline = "bottom";
       ctx.fillText(cfg.topTitle(isLogical), padL, topY0 - 4);
 
-      // Horizontal log gridlines & Y ticks for Top Subplot
       const minLerExp = Math.floor(Math.log10(minLer));
       const maxLerExp = Math.ceil(Math.log10(maxLer));
       for (let e = minLerExp; e <= maxLerExp; e++) {
@@ -1706,7 +2477,6 @@
         }
       }
 
-      // Vertical shared X gridlines in Top Subplot
       cfg.xTicks.forEach((tk) => {
         const gx = cfg.mapX(tk.val, padL, plotW);
         if (gx >= padL && gx <= padL + plotW) {
@@ -1724,16 +2494,42 @@
       ctx.rect(padL, topY0, plotW, subH);
       ctx.clip();
 
-      // Pass 1 (Top): Shaded ±1σ error bands (ctx.fill())
+      const hasSatDual = activeSeries.some((s) =>
+        (topSeriesPts[s.id] || []).some((pt) => Number(pt.rec.p_shot || 0) >= 0.5)
+      );
+      if (hasSatDual) {
+        const ySat = mapYTop(0.5);
+        if (ySat >= topY0 && ySat <= topY0 + subH) {
+          ctx.save();
+          ctx.strokeStyle = "#94a3b8";
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(padL, ySat);
+          ctx.lineTo(padL + plotW, ySat);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      const splitContiguousRuns = (pts) => {
+        if (!pts || pts.length === 0) return [];
+        const runs = [[pts[0]]];
+        for (let i = 1; i < pts.length; i++) {
+          const prev = pts[i - 1];
+          const cur = pts[i];
+          const isGap = state.mode === "cc_scaling" && (cur.xVal - prev.xVal > 2.5);
+          if (isGap) runs.push([cur]);
+          else runs[runs.length - 1].push(cur);
+        }
+        return runs;
+      };
+
       activeSeries.forEach((s) => {
-        const pts = topSeriesPts[s.id];
-        if (!pts || pts.length === 0) return;
-        ctx.save();
-        ctx.beginPath();
-        if (pts.length === 1) {
-          const p0 = pts[0];
-          ctx.rect(p0.x - 8, mapYTop(p0.hi), 16, Math.max(2, mapYTop(p0.lo) - mapYTop(p0.hi)));
-        } else {
+        splitContiguousRuns(topSeriesPts[s.id]).forEach((pts) => {
+          if (pts.length < 2) return;
+          ctx.save();
+          ctx.beginPath();
           pts.forEach((pt, idx) => {
             const py = mapYTop(pt.hi);
             if (idx === 0) ctx.moveTo(pt.x, py);
@@ -1743,31 +2539,30 @@
             ctx.lineTo(pts[idx].x, mapYTop(pts[idx].lo));
           }
           ctx.closePath();
-        }
-        ctx.fillStyle = hexToRgba(s.color, s.id === "O" ? 0.19 : 0.13);
-        ctx.fill();
-        ctx.restore();
-      });
-
-      // Pass 2 (Top): Connecting lines
-      activeSeries.forEach((s) => {
-        const pts = topSeriesPts[s.id];
-        if (!pts || pts.length < 2) return;
-        ctx.save();
-        ctx.strokeStyle = s.color;
-        ctx.lineWidth = s.lw;
-        ctx.setLineDash(s.dash);
-        ctx.beginPath();
-        pts.forEach((pt, idx) => {
-          const py = mapYTop(pt.val);
-          if (idx === 0) ctx.moveTo(pt.x, py);
-          else ctx.lineTo(pt.x, py);
+          ctx.fillStyle = hexToRgba(s.color, s.id === "O" ? 0.19 : 0.13);
+          ctx.fill();
+          ctx.restore();
         });
-        ctx.stroke();
-        ctx.restore();
       });
 
-      // Pass 3 (Top): ±1σ error bars with horizontal caps, markers, and ▽ upper bounds
+      activeSeries.forEach((s) => {
+        splitContiguousRuns(topSeriesPts[s.id]).forEach((pts) => {
+          if (pts.length < 2) return;
+          ctx.save();
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = s.lw;
+          ctx.setLineDash(s.dash);
+          ctx.beginPath();
+          pts.forEach((pt, idx) => {
+            const py = mapYTop(pt.val);
+            if (idx === 0) ctx.moveTo(pt.x, py);
+            else ctx.lineTo(pt.x, py);
+          });
+          ctx.stroke();
+          ctx.restore();
+        });
+      });
+
       activeSeries.forEach((s) => {
         const pts = topSeriesPts[s.id];
         if (!pts) return;
@@ -1776,40 +2571,26 @@
           const yTopPx = mapYTop(pt.hi);
           const yBotPx = mapYTop(pt.lo);
 
-          if (pt.isUpper) {
-            // Downward arrow + open downward upper-bound triangle ▽
-            const arrowTip = Math.min(topY0 + subH - 3, py + 14);
-            ctx.save();
-            ctx.strokeStyle = s.color;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.moveTo(pt.x, py);
-            ctx.lineTo(pt.x, arrowTip);
-            ctx.moveTo(pt.x - 3.5, arrowTip - 4);
-            ctx.lineTo(pt.x, arrowTip);
-            ctx.lineTo(pt.x + 3.5, arrowTip - 4);
-            ctx.stroke();
+          ctx.save();
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 1.35;
+          ctx.beginPath();
+          ctx.moveTo(pt.x, yTopPx);
+          ctx.lineTo(pt.x, yBotPx);
+          ctx.moveTo(pt.x - 3.6, yTopPx);
+          ctx.lineTo(pt.x + 3.6, yTopPx);
+          ctx.moveTo(pt.x - 3.6, yBotPx);
+          ctx.lineTo(pt.x + 3.6, yBotPx);
+          ctx.stroke();
 
+          if (pt.lowStat) {
             ctx.fillStyle = "#ffffff";
             ctx.strokeStyle = s.color;
             ctx.lineWidth = 1.9;
-            drawMarkerShape(ctx, "v", pt.x, py, 5.4);
+            drawMarkerShape(ctx, s.shape, pt.x, py, 5.2);
             ctx.fill();
             ctx.stroke();
-            ctx.restore();
           } else {
-            ctx.save();
-            ctx.strokeStyle = s.color;
-            ctx.lineWidth = 1.35;
-            ctx.beginPath();
-            ctx.moveTo(pt.x, yTopPx);
-            ctx.lineTo(pt.x, yBotPx);
-            ctx.moveTo(pt.x - 3.6, yTopPx);
-            ctx.lineTo(pt.x + 3.6, yTopPx);
-            ctx.moveTo(pt.x - 3.6, yBotPx);
-            ctx.lineTo(pt.x + 3.6, yBotPx);
-            ctx.stroke();
-
             ctx.fillStyle = "#ffffff";
             drawMarkerShape(ctx, s.shape, pt.x, py, 5.8);
             ctx.fill();
@@ -1820,8 +2601,18 @@
             drawMarkerShape(ctx, s.shape, pt.x, py, 4.6);
             ctx.fill();
             ctx.stroke();
-            ctx.restore();
           }
+          if (Number(pt.rec.p_shot || 0) >= 0.5) {
+            ctx.strokeStyle = "#111111";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(pt.x - 3.0, py - 3.0);
+            ctx.lineTo(pt.x + 3.0, py + 3.0);
+            ctx.moveTo(pt.x + 3.0, py - 3.0);
+            ctx.lineTo(pt.x - 3.0, py + 3.0);
+            ctx.stroke();
+          }
+          ctx.restore();
 
           hitTargets.push({
             x: pt.x,
@@ -1833,14 +2624,36 @@
         });
       });
 
+      if (topUbPts.length > 0) {
+        const uxList = ubXOffsets(topUbPts, 10);
+        topUbPts.forEach((pt, idx) => {
+          const ux = uxList[idx];
+          const py = mapYTop(pt.val);
+          ctx.save();
+          ctx.fillStyle = pt.color;
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 0.9;
+          drawMarkerShape(ctx, "v", ux, py, 5.8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+
+          hitTargets.push({
+            x: ux,
+            y: py,
+            r: 11,
+            isRect: false,
+            record: pt.rec
+          });
+        });
+      }
+
       ctx.restore();
 
-      // Top Subplot outer frame
       ctx.strokeStyle = "#202124";
       ctx.lineWidth = 1.2;
       ctx.strokeRect(padL, topY0, plotW, subH);
 
-      // Top Subplot Y-axis label
       ctx.save();
       ctx.fillStyle = "#202124";
       ctx.font = "500 10.5px 'Google Sans', sans-serif";
@@ -1850,14 +2663,18 @@
       ctx.fillText(isLogical ? "Logical LER / Rnd (÷k)" : "LER per Round", 0, 0);
       ctx.restore();
 
-      // Compact multi-column legend box inside Top Subplot (Google Quantum AI template style)
       if (activeSeries.length > 0) {
+        ctx.font = "500 8.2px 'Google Sans', sans-serif";
+        const noteLine = hasSatDual
+          ? `${LOW_STAT_NOTE} · ×: saturated (p_shot ≥ 0.5)`
+          : LOW_STAT_NOTE;
+        const noteW = ctx.measureText(noteLine).width + 14;
         const cols = activeSeries.length > 4 ? 2 : 1;
         const rows = Math.ceil(activeSeries.length / cols);
-        const colW = 128;
+        const colW = 145;
         const rowH = 14.5;
-        const legW = cols * colW + 10;
-        const legH = rows * rowH + 8;
+        const legW = Math.max(cols * colW + 10, noteW);
+        const legH = rows * rowH + 22;
         const legX = cfg.legendPos === "top-left" ? padL + 8 : padL + plotW - legW - 8;
         const legY = cfg.legendPos === "bottom-right" ? topY0 + subH - legH - 6 : topY0 + 6;
 
@@ -1876,7 +2693,6 @@
           const ix = legX + 6 + cIdx * colW;
           const iy = legY + 10 + rIdx * rowH;
 
-          // Shaded ±1σ band swatch behind line
           ctx.fillStyle = hexToRgba(s.color, 0.22);
           ctx.fillRect(ix, iy - 4.5, 20, 9);
 
@@ -1900,11 +2716,16 @@
           ctx.textBaseline = "middle";
           ctx.fillText(s.short, ix + 24, iy);
         });
+        ctx.fillStyle = "#475569";
+        ctx.font = "500 8.2px 'Google Sans', sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(noteLine, legX + 6, legY + 10 + rows * rowH);
         ctx.restore();
       }
 
       // -----------------------------------------------------------------------
-      // SUBPLOT (b) — BOTTOM: Decode CPU Time per Round (seconds)
+      // SUBPLOT (b) - BOTTOM: Decode CPU Time per Round (seconds)
       // -----------------------------------------------------------------------
       ctx.fillStyle = "#202124";
       ctx.font = "600 11.5px 'Google Sans', 'DM Sans', sans-serif";
@@ -1932,7 +2753,6 @@
         }
       }
 
-      // Vertical shared X gridlines in Bottom Subplot
       cfg.xTicks.forEach((tk) => {
         const gx = cfg.mapX(tk.val, padL, plotW);
         if (gx >= padL && gx <= padL + plotW) {
@@ -1950,7 +2770,6 @@
       ctx.rect(padL, botY0, plotW, subH);
       ctx.clip();
 
-      // Pass 1 (Bottom): Shaded ±1σ runtime bands (ctx.fill())
       activeSeries.forEach((s) => {
         const pts = botSeriesPts[s.id];
         if (!pts || pts.length === 0) return;
@@ -1975,25 +2794,24 @@
         ctx.restore();
       });
 
-      // Pass 2 (Bottom): Connecting lines
       activeSeries.forEach((s) => {
         const pts = botSeriesPts[s.id];
         if (!pts || pts.length < 2) return;
-        ctx.save();
-        ctx.strokeStyle = s.color;
-        ctx.lineWidth = s.lw;
-        ctx.setLineDash(s.dash);
-        ctx.beginPath();
-        pts.forEach((pt, idx) => {
-          const py = mapYBot(pt.val);
-          if (idx === 0) ctx.moveTo(pt.x, py);
-          else ctx.lineTo(pt.x, py);
-        });
-        ctx.stroke();
-        ctx.restore();
+        for (let i = 0; i < pts.length - 1; i++) {
+          const p0 = pts[i];
+          const p1 = pts[i + 1];
+          ctx.save();
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = s.lw;
+          ctx.setLineDash(p1.isProjected || p0.isProjected ? [4, 3] : s.dash);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, mapYBot(p0.val));
+          ctx.lineTo(p1.x, mapYBot(p1.val));
+          ctx.stroke();
+          ctx.restore();
+        }
       });
 
-      // Pass 3 (Bottom): ±1σ runtime error bars with caps and markers
       activeSeries.forEach((s) => {
         const pts = botSeriesPts[s.id];
         if (!pts) return;
@@ -2014,16 +2832,25 @@
           ctx.lineTo(pt.x + 3.2, yBotPx);
           ctx.stroke();
 
-          ctx.fillStyle = "#ffffff";
-          drawMarkerShape(ctx, s.shape, pt.x, py, 5.5);
-          ctx.fill();
+          if (pt.isProjected) {
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = s.color;
+            ctx.lineWidth = 1.9;
+            drawMarkerShape(ctx, s.shape, pt.x, py, 5.2);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = "#ffffff";
+            drawMarkerShape(ctx, s.shape, pt.x, py, 5.5);
+            ctx.fill();
 
-          ctx.fillStyle = s.color;
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.0;
-          drawMarkerShape(ctx, s.shape, pt.x, py, 4.4);
-          ctx.fill();
-          ctx.stroke();
+            ctx.fillStyle = s.color;
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.0;
+            drawMarkerShape(ctx, s.shape, pt.x, py, 4.4);
+            ctx.fill();
+            ctx.stroke();
+          }
           ctx.restore();
 
           hitTargets.push({
@@ -2038,12 +2865,10 @@
 
       ctx.restore();
 
-      // Bottom Subplot outer frame
       ctx.strokeStyle = "#202124";
       ctx.lineWidth = 1.2;
       ctx.strokeRect(padL, botY0, plotW, subH);
 
-      // Bottom Subplot Y-axis label
       ctx.save();
       ctx.fillStyle = "#202124";
       ctx.font = "500 10.5px 'Google Sans', sans-serif";
@@ -2053,7 +2878,6 @@
       ctx.fillText("CPU Time / Round (s)", 0, 0);
       ctx.restore();
 
-      // Shared X-axis tick marks & labels below Bottom Subplot
       cfg.xTicks.forEach((tk) => {
         const gx = cfg.mapX(tk.val, padL, plotW);
         if (gx >= padL - 2 && gx <= padL + plotW + 2) {
@@ -2072,7 +2896,6 @@
         }
       });
 
-      // Shared X-axis title
       ctx.fillStyle = "#202124";
       ctx.font = "500 11px 'Google Sans', sans-serif";
       ctx.textAlign = "center";
@@ -2083,12 +2906,12 @@
     function drawCcScaling(ctx, W, H) {
       const distances = [3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23];
       drawStackedDualPanel(ctx, W, H, {
-        legendPos: "top-right",
+        legendPos: "top-left",
         topTitle: (isLog) =>
           isLog
-            ? "(a) Per-Logical LER per Round vs. Distance d (SI1000 p = 0.001 · up to 150k shots · ±1σ Bands)"
-            : "(a) Logical Error Rate per Round vs. Distance d (SI1000 p = 0.001 · up to 150k shots · ±1σ Bands)",
-        botTitle: "(b) Decode CPU Time per Round (seconds) vs. Distance d (Log Scale, ±1σ Bands)",
+            ? "(a) Per-Logical LER per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [O])"
+            : "(a) Logical Error Rate per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [O])",
+        botTitle: "(b) Decode CPU Time per Round (seconds) vs. Distance d (Hollow + Dashed = <=64-Shot Timing Estimates at d>=15)",
         xLabel: "Code Distance d (Superdense Color Code Z-Memory, r = d, q = 13 .. 793)",
         xTicks: distances.map((d) => ({ val: d, label: `d=${d}` })),
         getX: (rec) => Number(rec.d),
@@ -2111,20 +2934,20 @@
     function drawBbPsweep(ctx, W, H) {
       const codeTag = state.bbCode || state.activeCodes[0] || "bb_d6";
       const codeRecs = getPsweepRecordsForCode(codeTag);
-      const presentP = Array.from(new Set(codeRecs.map((r) => Number(r.p || 0.001)))).sort((a, b) => a - b);
-      const defaultP = [0.0005, 0.001, 0.002, 0.003, 0.004, 0.005];
+      const presentP = Array.from(new Set(codeRecs.map((r) => Number(r.p || 0.001))))
+        .filter((pv) => pv >= 0.00095)
+        .sort((a, b) => a - b);
+      const defaultP = [0.001, 0.002, 0.003, 0.004, 0.005];
       const tickPVals = Array.from(new Set([...defaultP, ...presentP])).sort((a, b) => a - b);
-      const minP = Math.min(...tickPVals) * 0.85;
-      const maxP = Math.max(...tickPVals) * 1.15;
+      const minP = Math.min(...tickPVals) * 0.88;
+      const maxP = Math.max(...tickPVals) * 1.12;
 
       const codeTitle =
         codeTag === "bb_d12_gross"
-          ? "Gross [[144, 12, 12]] (d = 12, up to 50k shots/pt)"
-          : "BB [[72, 12, 6]] (d = 6, up to 100k shots/pt)";
+          ? "Gross [[144, 12, 12]] (d = 12, p = 1e-3..5e-3)"
+          : "BB [[72, 12, 6]] (d = 6, p = 1e-3..5e-3)";
 
       const fmtP = (pVal) => {
-        if (Math.abs(pVal - 0.0001) < 1e-7) return "10⁻⁴";
-        if (Math.abs(pVal - 0.0005) < 1e-7) return "5×10⁻⁴";
         if (Math.abs(pVal - 0.001) < 1e-7) return "10⁻³";
         if (Math.abs(pVal - 0.002) < 1e-7) return "2×10⁻³";
         if (Math.abs(pVal - 0.003) < 1e-7) return "3×10⁻³";
@@ -2137,10 +2960,10 @@
         legendPos: "top-left",
         topTitle: (isLog) =>
           isLog
-            ? `(a) Per-Logical LER per Round vs. Physical Error Rate p — ${codeTitle} (±1σ Bands)`
-            : `(a) Logical Error Rate per Round vs. Physical Error Rate p — ${codeTitle} (±1σ Bands)`,
-        botTitle: `(b) Decode CPU Time per Round (seconds) vs. Physical Error Rate p — ${codeTitle}`,
-        xLabel: "Physical Error Rate p (SI1000 Circuit-Level Noise, Log Scale)",
+            ? `(a) Per-Logical LER per Round vs. Physical Error Rate p: ${codeTitle}`
+            : `(a) Logical Error Rate per Round vs. Physical Error Rate p: ${codeTitle}`,
+        botTitle: `(b) Decode CPU Time per Round (seconds) vs. Physical Error Rate p: ${codeTitle}`,
+        xLabel: "Physical Error Rate p (SI1000 Circuit-Level Noise, 1e-3 to 5e-3, Log Scale)",
         xTicks: tickPVals.map((pv) => ({ val: pv, label: fmtP(pv) })),
         getX: (rec) => Number(rec.p || 0.001),
         mapX: (pVal, padL, plotW) => {
@@ -2150,14 +2973,248 @@
           return padL + inset + t * (plotW - 2 * inset);
         },
         getRecordsForDecoder: (decId) =>
-          codeRecs.filter((r) => r.decoder_id === decId)
+          codeRecs.filter((r) => r.decoder_id === decId && Number(r.p || 0.001) >= 0.00095)
+      });
+    }
+
+    function drawRoundSweep(ctx, W, H) {
+      const padL = 68;
+      const padR = 24;
+      const padT = 38;
+      const padB = 56;
+      const gapMid = 64;
+      const panelW = Math.max(120, (W - padL - padR - gapMid) / 2);
+      const plotH = Math.max(120, H - padT - padB);
+
+      const decColors = { B: "#202124", M: "#1967D2", O: "#008080", "O+": "#D97706" };
+      const viewConfigs = getViewConfigs(dataset);
+      const rsCfg = viewConfigs.round_sweep || {};
+      const rsDecOrder = Array.isArray(rsCfg.decoders) ? rsCfg.decoders : ROUND_SWEEP_DEC_ORDER;
+      const decList = rsDecOrder.filter((d) => state.activeDecoders.includes(d));
+      if (decList.length === 0) return;
+      const isLogical = state.yNorm === "per_logical";
+
+      const groups = Array.isArray(rsCfg.groups)
+        ? rsCfg.groups.map((g) => ({
+            label: g.label,
+            rounds: Array.isArray(g.rounds) ? g.rounds.slice() : []
+          }))
+        : [];
+      if (groups.length === 0) return;
+
+      function shotLerInfo(rec) {
+        if (!rec || !(rec.num_shots > 0)) return null;
+        const n = Number(rec.num_shots);
+        const k = Math.max(1, Number(rec.k || 1));
+        const e = getErrCount(rec);
+        const toPerLogical = (pBlk) => (isLogical ? 1 - Math.pow(Math.max(0, 1 - pBlk), 1 / k) : pBlk);
+        if (e <= 0) {
+          const ub = toPerLogical(1 - Math.pow(0.05, 1 / n));
+          return { val: ub, ub: true, sig: 0, label: `<${(ub * 100).toFixed(3)}%` };
+        }
+        const pBlk = e / n;
+        const p = toPerLogical(pBlk);
+        const sigBlk = Math.sqrt((pBlk * (1 - pBlk)) / n);
+        const sig = isLogical ? sigBlk / k : sigBlk;
+        const pct = p * 100;
+        const lbl = pct >= 10 ? `${pct.toFixed(1)}%` : pct >= 0.1 ? `${pct.toFixed(2)}%` : `${pct.toFixed(3)}%`;
+        return { val: p, ub: false, sig, label: lbl };
+      }
+
+      const lerVals = [];
+      const timeVals = [];
+      groups.forEach((g) => {
+        g.bars = [];
+        g.rounds.forEach((rnd) => {
+          const availDecs = decList.filter((dId) => byKey[`${rnd.tag}__${dId}`]);
+          availDecs.forEach((dId) => {
+            const rec = byKey[`${rnd.tag}__${dId}`];
+            const lerInfo = shotLerInfo(rec);
+            if (lerInfo) lerVals.push(lerInfo.val);
+            if (rec && rec.time_per_shot > 0) timeVals.push(rec.time_per_shot);
+            g.bars.push({
+              tag: rnd.tag,
+              rLabel: decList.length > 1 ? `${rnd.rLabel}[${dId}]` : rnd.rLabel,
+              dId,
+              color: decColors[dId] || "#008080",
+              rec,
+              lerInfo
+            });
+          });
+        });
+      });
+
+      const minLer = lerVals.length > 0 ? Math.min(...lerVals) * 0.35 : 1e-4;
+      const maxLer = 1.0;
+      const mapLerY = (v) => {
+        const c = Math.max(minLer, Math.min(maxLer, v));
+        return padT + plotH - ((Math.log10(c) - Math.log10(minLer)) / (Math.log10(maxLer) - Math.log10(minLer))) * plotH;
+      };
+
+      const minTime = timeVals.length > 0 ? Math.min(...timeVals) * 0.35 : 1e-4;
+      const maxTime = timeVals.length > 0 ? Math.max(...timeVals) * 2.8 : 10.0;
+      const mapTimeY = (v) => {
+        const c = Math.max(minTime, Math.min(maxTime, v));
+        return padT + plotH - ((Math.log10(c) - Math.log10(minTime)) / (Math.log10(maxTime) - Math.log10(minTime))) * plotH;
+      };
+
+      const decTitle = decList.map((d) => `[${d}]`).join(", ");
+      const panels = [
+        {
+          x0: padL,
+          title: isLogical
+            ? `(a) Per-Logical LER per Shot (÷k · ${decTitle})`
+            : `(a) Block LER per Shot (p_shot · ${decTitle})`,
+          yLabel: isLogical ? "Per-Logical LER per Shot (÷k)" : "Block LER per Shot",
+          minY: minLer,
+          maxY: maxLer,
+          mapY: mapLerY,
+          isTime: false
+        },
+        {
+          x0: padL + panelW + gapMid,
+          title: `(b) Decode CPU Time per Shot (${decTitle})`,
+          yLabel: "Decode CPU Time per Shot",
+          minY: minTime,
+          maxY: maxTime,
+          mapY: mapTimeY,
+          isTime: true
+        }
+      ];
+
+      const groupW = panelW / groups.length;
+
+      panels.forEach((pan) => {
+        ctx.fillStyle = "#202124";
+        ctx.font = "600 11.2px 'Google Sans', sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(pan.title, pan.x0, padT - 6);
+
+        // Y grid & labels
+        for (let e = Math.floor(Math.log10(pan.minY)); e <= Math.ceil(Math.log10(pan.maxY)); e++) {
+          const val = Math.pow(10, e);
+          const gy = pan.mapY(val);
+          if (gy >= padT + 2 && gy <= padT + plotH - 2) {
+            ctx.strokeStyle = "#ebecef";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(pan.x0, gy);
+            ctx.lineTo(pan.x0 + panelW, gy);
+            ctx.stroke();
+
+            ctx.fillStyle = "#3c4043";
+            ctx.font = "500 9.5px 'Google Sans', 'Space Mono', sans-serif";
+            ctx.textAlign = "right";
+            ctx.textBaseline = "middle";
+            ctx.fillText(pan.isTime ? formatTime(val) : `${(val * 100 >= 1 ? (val * 100).toFixed(0) : `10^${e}`)}${val * 100 >= 1 ? "%" : ""}`, pan.x0 - 6, gy);
+          }
+        }
+
+        // Grouped bars
+        groups.forEach((g, gIdx) => {
+          const gcx = pan.x0 + groupW * (gIdx + 0.5);
+          const nb = Math.max(1, g.bars.length);
+          const barW = Math.min(32, (groupW * 0.82) / nb);
+          const barGap = Math.max(3, Math.min(7, barW * 0.22));
+          const totalW = g.bars.length * barW + Math.max(0, g.bars.length - 1) * barGap;
+          const startX = gcx - totalW / 2;
+
+          g.bars.forEach((b, bIdx) => {
+            const rec = b.rec;
+            if (!rec) return;
+            const bx = startX + bIdx * (barW + barGap);
+            const val = pan.isTime ? rec.time_per_shot : b.lerInfo ? b.lerInfo.val : 0;
+            if (!(val > 0)) return;
+            const yTop = pan.mapY(val);
+            const yBot = padT + plotH;
+            const bh = Math.max(2, yBot - yTop);
+            const isUb = !pan.isTime && b.lerInfo && b.lerInfo.ub;
+
+            ctx.save();
+            if (isUb) {
+              ctx.fillStyle = hexToRgba(b.color, 0.16);
+              ctx.fillRect(bx, yTop, barW, bh);
+              ctx.strokeStyle = b.color;
+              ctx.lineWidth = 1.6;
+              ctx.setLineDash([4, 3]);
+              ctx.strokeRect(bx, yTop, barW, bh);
+            } else {
+              ctx.fillStyle = b.color;
+              ctx.fillRect(bx, yTop, barW, bh);
+              ctx.strokeStyle = "#ffffff";
+              ctx.lineWidth = 1.0;
+              ctx.strokeRect(bx, yTop, barW, bh);
+            }
+            ctx.restore();
+
+            if (!pan.isTime && b.lerInfo && !b.lerInfo.ub && b.lerInfo.sig > 0) {
+              const yLo = pan.mapY(Math.max(pan.minY, val - b.lerInfo.sig));
+              const yHi = pan.mapY(Math.min(pan.maxY, val + b.lerInfo.sig));
+              ctx.strokeStyle = "#111827";
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.moveTo(bx + barW / 2, yLo);
+              ctx.lineTo(bx + barW / 2, yHi);
+              ctx.moveTo(bx + barW / 2 - 3, yLo);
+              ctx.lineTo(bx + barW / 2 + 3, yLo);
+              ctx.moveTo(bx + barW / 2 - 3, yHi);
+              ctx.lineTo(bx + barW / 2 + 3, yHi);
+              ctx.stroke();
+            }
+
+            ctx.fillStyle = "#334155";
+            ctx.font = "600 7.6px 'Google Sans', sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "top";
+            ctx.fillText(b.rLabel, bx + barW / 2, yBot + 4);
+
+            const valLabel = pan.isTime ? formatTime(val) : b.lerInfo.label;
+            ctx.fillStyle = b.color;
+            ctx.font = "600 7.8px 'Google Sans', 'Space Mono', sans-serif";
+            ctx.textBaseline = "bottom";
+            ctx.fillText(valLabel, bx + barW / 2, Math.max(padT + 12, yTop - 3));
+
+            hitTargets.push({
+              isRect: true,
+              x: bx + barW / 2,
+              y: yTop + bh / 2,
+              w: barW,
+              h: bh,
+              record: rec
+            });
+          });
+
+          const lines = g.label.split("\n");
+          ctx.fillStyle = "#202124";
+          ctx.font = "600 9.2px 'Google Sans', sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          lines.forEach((ln, lIdx) => {
+            ctx.fillText(ln, gcx, padT + plotH + 17 + lIdx * 11);
+          });
+        });
+
+        ctx.strokeStyle = "#202124";
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(pan.x0, padT, panelW, plotH);
+
+        ctx.save();
+        ctx.fillStyle = "#202124";
+        ctx.font = "500 10.5px 'Google Sans', sans-serif";
+        ctx.textAlign = "center";
+        ctx.translate(pan.x0 - 48, padT + plotH / 2);
+        ctx.rotate(-Math.PI / 2);
+        ctx.textBaseline = "middle";
+        ctx.fillText(pan.yLabel, 0, 0);
+        ctx.restore();
       });
     }
 
     function draw() {
       const rect = canvasWrap.getBoundingClientRect();
-      const W = Math.max(320, rect.width || 640);
-      const H = Math.max(280, rect.height || 400);
+      const W = Math.max(320, Math.floor(rect.width || 640));
+      const H = Math.max(220, Math.floor(rect.height || 400));
       const dpr = window.devicePixelRatio || 1;
       canvas.width = W * dpr;
       canvas.height = H * dpr;
@@ -2173,14 +3230,15 @@
         drawBbPsweep(ctx, W, H);
       } else if (state.mode === "tradeoff") {
         drawTradeoff(ctx, W, H);
-      } else if (state.mode === "hyperbolic") {
-        drawHyperbolic(ctx, W, H);
+      } else if (state.mode === "round_sweep") {
+        drawRoundSweep(ctx, W, H);
+      } else if (state.mode === "size_scaling") {
+        drawSizeScaling(ctx, W, H);
       } else {
         drawStageBreakdown(ctx, W, H);
       }
     }
 
-    // Mouse interaction: hover tooltip, drag pan, wheel zoom
     let isDragging = false;
     let dragStartX = 0;
     let dragStartY = 0;
@@ -2237,37 +3295,51 @@
       const speedupStr = r.speedup_vs_B
         ? `${r.speedup_vs_B}x vs [B]` + (r.speedup_vs_G ? ` (${r.speedup_vs_G}x vs [G])` : "")
         : "n/a";
-      const lerStr = r.ler_upper_bound
+      const lerStr = r.projected
+        ? "projected (timing only)"
+        : r.ler_upper_bound
         ? `< ${formatSci(r.ler)} (95% upper bound)`
         : `${formatSci(r.ler)} ± ${formatSci(r.ler_1sigma, 1)}`;
-      const timeStr = r.time_per_shot ? `${formatTime(r.time_per_shot)} (${formatTime(r.time_per_round)}/rnd)` : "n/a";
+      const timeStr = r.time_per_shot
+        ? `${formatTime(r.time_per_shot)} (${formatTime(r.time_per_round)}/rnd)`
+        : r.gpu_serial_mean_us
+        ? `Serial: ${r.gpu_serial_mean_us.toFixed(1)} µs · Batched: ${(r.gpu_batched_total_us_per_shot || r.gpu_batched_us_per_shot).toFixed(1)} µs (${r.gpu || "GPU"})`
+        : "n/a";
+      const timeLabel = r.gpu_serial_mean_us ? "GPU Time / Shot:" : "CPU Time / Shot:";
       const hasStages = r.stage1_bp_shots_pct !== null && r.stage1_bp_shots_pct !== undefined;
+      const hasStage23 = r.stage2_shots_pct !== null && r.stage2_shots_pct !== undefined;
       const stageRows = hasStages
-        ? `
+        ? (hasStage23
+            ? `
+          <span class="tviz-tooltip-key">Shots S1BP/OSD/S2/S3:</span>
+          <span class="tviz-tooltip-val">${pf(r.stage1_bp_shots_pct, 1)} / ${pf(r.stage1_osd_shots_pct, 1)} / ${pf(r.stage2_shots_pct, 2)} / ${pf(r.stage3_shots_pct || 0, 2)}</span>
+          <span class="tviz-tooltip-key">CPU S1BP/OSD/S2/S3:</span>
+          <span class="tviz-tooltip-val">${pf(r.stage1_bp_cpu_pct, 1)} / ${pf(r.stage1_osd_cpu_pct, 1)} / ${pf(r.stage2_cpu_pct, 1)} / ${pf(r.stage3_cpu_pct || 0, 1)}</span>`
+            : `
           <span class="tviz-tooltip-key">Shots BP / OSD:</span>
           <span class="tviz-tooltip-val">${pf(r.stage1_bp_shots_pct, 1)} / ${pf(r.stage1_osd_shots_pct, 1)}</span>
           <span class="tviz-tooltip-key">CPU BP / OSD:</span>
-          <span class="tviz-tooltip-val">${pf(r.stage1_bp_cpu_pct, 1)} / ${pf(r.stage1_osd_cpu_pct, 1)}</span>`
+          <span class="tviz-tooltip-val">${pf(r.stage1_bp_cpu_pct, 1)} / ${pf(r.stage1_osd_cpu_pct, 1)}</span>`)
         : "";
 
       tooltip.innerHTML = `
-        <div class="tviz-tooltip-title">${r.title_label} · ${r.decoder_short}</div>
+        <div class="tviz-tooltip-title">${r.title_label || r.label} · ${r.decoder_short || r.decoder_label}</div>
         <div class="tviz-tooltip-grid">
           <span class="tviz-tooltip-key">Physical Noise p:</span>
-          <span class="tviz-tooltip-val">${r.p || 0.001} (d=${r.d || "—"}, r=${r.r || "—"})</span>
+          <span class="tviz-tooltip-val">${r.p || 0.001} (d=${r.d || "n/a"}, r=${r.r || "n/a"})</span>
           <span class="tviz-tooltip-key">Sampled Shots:</span>
-          <span class="tviz-tooltip-val">${r.num_shots.toLocaleString()}</span>
+          <span class="tviz-tooltip-val">${r.projected ? "Projected" : Number(r.num_shots || 0).toLocaleString()}</span>
           <span class="tviz-tooltip-key">Block LER / Rnd:</span>
           <span class="tviz-tooltip-val">${lerStr}</span>
           <span class="tviz-tooltip-key">Per-Logical LER:</span>
-          <span class="tviz-tooltip-val">${r.ler_upper_bound ? "< " : ""}${formatSci(r.ler_per_logical)} (k=${r.k})</span>
-          <span class="tviz-tooltip-key">CPU Time / Shot:</span>
+          <span class="tviz-tooltip-val">${r.projected ? "n/a" : (r.ler_upper_bound ? "< " : "") + formatSci(r.ler_per_logical)} (k=${r.k})</span>
+          <span class="tviz-tooltip-key">${timeLabel}</span>
           <span class="tviz-tooltip-val">${timeStr}</span>
           ${speedupStr !== "n/a" ? `<span class="tviz-tooltip-key">Speedup:</span><span class="tviz-tooltip-val" style="color:#4ade80;font-weight:700;">${speedupStr}</span>` : ""}${stageRows}
           <span class="tviz-tooltip-key">Source:</span>
-          <span class="tviz-tooltip-val">${r.json_source}</span>
+          <span class="tviz-tooltip-val">${r.json_source || r.source}</span>
         </div>
-        <div class="tviz-tooltip-cli">$ ${r.command_line}</div>
+        <div class="tviz-tooltip-cli">$ ${r.command_line || r.preset || "n/a"}</div>
       `;
       tooltip.style.display = "block";
       const tx = Math.min(rect.width - 345, Math.max(8, mx + 14));
@@ -2295,8 +3367,14 @@
 
     const onResize = () => draw();
     window.addEventListener("resize", onResize);
+    let resizeObs = null;
+    if (typeof ResizeObserver === "function") {
+      resizeObs = new ResizeObserver(() => draw());
+      resizeObs.observe(canvasWrap);
+    }
 
     renderToolbar();
+    notifyStateChange();
     const initTimer = setTimeout(draw, 10);
 
     return {
@@ -2304,6 +3382,7 @@
         clearTimeout(initTimer);
         window.removeEventListener("mouseup", onMouseUp);
         window.removeEventListener("resize", onResize);
+        if (resizeObs) resizeObs.disconnect();
       }
     };
   }
