@@ -135,9 +135,9 @@ GARI_DEM_RECIPE = (
     "prior_function=demutil.gari.tesseract_xor_prior_probabilities)"
 )
 STAGE3_DECODER_STR = (
-    "Per-shot: hits<=48 monolithic Tesseract (beam 12, pqlimit 25k); "
-    "hits>48 bounded two-pass Tesseract (pqlimit 10k); "
-    "deep MP-BP-OSD fallback (max_iter>=80, osd_order>=60)"
+    "<=4MB RREF: monolithic BP-OSD Stage 2 + monolithic Tesseract A* (beam 12, pqlimit 25k) -> "
+    "two-pass Tesseract A* (beam 12, pqlimit 50k) -> deep MP-BP-OSD (max_iter>=80, osd_order>=60); "
+    ">4MB RREF: alt-seed MP-BP-OSD Stage 2 + two-pass A* -> deep MP-BP-OSD"
 )
 
 

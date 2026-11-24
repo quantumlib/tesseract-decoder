@@ -676,6 +676,14 @@ int main(int argc, char* argv[]) {
       });
 
   if (deferred_bposd_plus) {
+    // Hardware cache bound for dense unsplit-DEM RREF bitmatrix (~4 MB per worker).
+    // Larger DEMs stay in two-pass mode to avoid memory exhaustion.
+    const size_t raw_num_dets = dem.count_detectors();
+    const size_t det_words = (raw_num_dets + 63) / 64;
+    const size_t mono_rref_bytes = raw_num_dets * det_words * sizeof(uint64_t);
+    constexpr size_t kMaxMonoRrefBytes = 4ULL * 1024 * 1024;
+    const bool allow_mono = (mono_rref_bytes <= kMaxMonoRrefBytes);
+
     struct SuspectRef {
       size_t batch_idx;
       size_t b;
@@ -688,8 +696,11 @@ int main(int argc, char* argv[]) {
       size_t shot_end = std::min(shot_start + batch_size, total_shots);
       size_t actual_size = shot_end - shot_start;
       for (size_t b = 0; b < actual_size; ++b) {
-        if (b < all_low_conf[batch_idx].size() && all_low_conf[batch_idx][b] != 0) {
-          suspect_refs.push_back({batch_idx, b, shot_start + b, all_low_conf[batch_idx][b]});
+        if (b < all_low_conf[batch_idx].size()) {
+          const uint8_t lc = all_low_conf[batch_idx][b];
+          if (lc == 1 || (allow_mono && lc != 0)) {
+            suspect_refs.push_back({batch_idx, b, shot_start + b, lc});
+          }
         }
       }
     }
@@ -703,103 +714,152 @@ int main(int argc, char* argv[]) {
       size_t b;
       size_t shot_idx;
       std::vector<uint8_t> stage2_obs;
-      double mono_cost;
+      double stage2_cost;
       double stage1_cost;
       bool dis12;
     };
     std::vector<Stage3Ref> stage3_refs;
-    // Joint monolithic A* preserves cross-component correlations on low-syndrome shots, while
-    // higher-syndrome disagreements use bounded two-pass A* so dense shots abort without stalls.
-    constexpr size_t kMaxMonoAstarHits = 48;
 
     if (!suspect_refs.empty()) {
-      std::vector<std::unique_ptr<MultiPassBpDecoder>> s2_mp_decoders(args.num_threads);
       const size_t s2_batch_size = std::clamp<size_t>(
           (suspect_refs.size() + args.num_threads - 1) / args.num_threads, 16, 256);
       const size_t num_s2_batches = (suspect_refs.size() + s2_batch_size - 1) / s2_batch_size;
       std::vector<std::vector<Stage3Ref>> per_s2_stage3(num_s2_batches);
       std::vector<double> s2_time_seconds(num_s2_batches, 0.0);
 
-      parallel_for_shots_in_order(
-          num_s2_batches, args.num_threads,
-          [&](size_t thread_idx, size_t s2_idx) {
-            size_t k_start = s2_idx * s2_batch_size;
-            size_t k_end = std::min(k_start + s2_batch_size, suspect_refs.size());
-            std::vector<std::vector<uint64_t>> s2_syndromes;
-            s2_syndromes.reserve(k_end - k_start);
-            for (size_t k = k_start; k < k_end; ++k) {
-              const size_t s = suspect_refs[k].shot_idx;
-              s2_syndromes.emplace_back(shots[s].hits.begin(), shots[s].hits.end());
-            }
-            if (!s2_mp_decoders[thread_idx]) {
-              BPParams s2_params = params;
-              s2_params.random_schedule = true;
-              s2_params.random_seed = params.random_seed ^ 0x5555555555555555ULL;
-              s2_params.max_iter = std::max<size_t>(params.max_iter, 30);
-              s2_params.normalization_factor = 0.75f;
-              s2_params.osd_order = std::max(params.osd_order, 20);
-              s2_params.osd_weight = std::max(params.osd_weight, 2);
-              MultiPassBpConfig s2_cfg{s2_params, args.num_passes, {}, args.multipass_soft_reweight};
-              s2_mp_decoders[thread_idx] = std::make_unique<MultiPassBpDecoder>(dem, s2_cfg);
-            }
-            auto t0 = std::chrono::high_resolution_clock::now();
-            std::vector<uint8_t> s2_lc;
-            std::vector<double> s2_costs;
-            auto s2_preds =
-                s2_mp_decoders[thread_idx]->decode_batch(s2_syndromes, &s2_lc, &s2_costs);
-            for (size_t loc = 0; loc < k_end - k_start; ++loc) {
-              const auto& ref = suspect_refs[k_start + loc];
-              const auto& stage1_obs = all_predictions[ref.batch_idx][ref.b];
-              const auto& stage2_obs = s2_preds[loc];
-              const uint8_t m_lc = (loc < s2_lc.size()) ? s2_lc[loc] : 0;
-              const bool dis12 = (stage1_obs != stage2_obs);
-              const double m_cost = (loc < s2_costs.size()) ? s2_costs[loc] : 1e9;
-              const double s1_cost =
-                  (ref.b < all_pred_costs[ref.batch_idx].size())
-                      ? all_pred_costs[ref.batch_idx][ref.b]
-                      : 1e9;
-              if (dis12 ||
-                  (ref.lc == 1 && m_lc == 1 &&
-                   shots[ref.shot_idx].hits.size() <= kMaxMonoAstarHits)) {
-                per_s2_stage3[s2_idx].push_back(
-                    {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, m_cost, s1_cost, dis12});
+      if (allow_mono) {
+        std::vector<std::unique_ptr<TesseractBpDecoder>> s2_mono_decoders(args.num_threads);
+        std::vector<std::shared_ptr<OsdPostProcessor>> s2_mono_pps(args.num_threads);
+        parallel_for_shots_in_order(
+            num_s2_batches, args.num_threads,
+            [&](size_t thread_idx, size_t s2_idx) {
+              size_t k_start = s2_idx * s2_batch_size;
+              size_t k_end = std::min(k_start + s2_batch_size, suspect_refs.size());
+              std::vector<std::vector<uint64_t>> s2_syndromes;
+              s2_syndromes.reserve(k_end - k_start);
+              for (size_t k = k_start; k < k_end; ++k) {
+                const size_t s = suspect_refs[k].shot_idx;
+                s2_syndromes.emplace_back(shots[s].hits.begin(), shots[s].hits.end());
               }
-            }
-            auto t1 = std::chrono::high_resolution_clock::now();
-            s2_time_seconds[s2_idx] =
-                std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
-          },
-          [&](size_t s2_idx) {
-            total_time_seconds = total_time_seconds + s2_time_seconds[s2_idx];
-            stage2_time_seconds += s2_time_seconds[s2_idx];
-            for (auto& item : per_s2_stage3[s2_idx]) {
-              stage3_refs.push_back(std::move(item));
-            }
-            return true;
-          });
+              if (!s2_mono_decoders[thread_idx]) {
+                BPParams s2_params = params;
+                s2_params.random_schedule = true;
+                s2_params.random_seed = params.random_seed ^ 0x5555555555555555ULL;
+                s2_params.max_iter = std::max<size_t>(params.max_iter, 20);
+                s2_params.normalization_factor = 0.75f;
+                s2_params.osd_order = std::max(params.osd_order, 16);
+                s2_params.osd_weight = std::max(params.osd_weight, 2);
+                s2_params.osd_relay_legs = false;
+                s2_mono_decoders[thread_idx] = std::make_unique<TesseractBpDecoder>(dem, s2_params);
+                s2_mono_pps[thread_idx] = s2_mono_decoders[thread_idx]->create_post_processor();
+              }
+              auto t0 = std::chrono::high_resolution_clock::now();
+              std::vector<std::vector<size_t>> s2_errs;
+              std::vector<uint8_t> s2_lc;
+              auto s2_preds = s2_mono_decoders[thread_idx]->decode_batch(
+                  s2_syndromes, s2_mono_pps[thread_idx], nullptr, &s2_errs, nullptr, &s2_lc);
+              for (size_t loc = 0; loc < k_end - k_start; ++loc) {
+                const auto& ref = suspect_refs[k_start + loc];
+                const auto& stage1_obs = all_predictions[ref.batch_idx][ref.b];
+                const auto& stage2_obs = s2_preds[loc];
+                const uint8_t m_lc = (loc < s2_lc.size()) ? s2_lc[loc] : 0;
+                const bool dis12 = (stage1_obs != stage2_obs);
+                if (dis12 || (ref.lc == 1 && m_lc == 1)) {
+                  const double m_cost =
+                      s2_mono_decoders[thread_idx]->cost_from_errors(s2_errs[loc]);
+                  const double s1_cost =
+                      (ref.b < all_pred_costs[ref.batch_idx].size())
+                          ? all_pred_costs[ref.batch_idx][ref.b]
+                          : 1e9;
+                  per_s2_stage3[s2_idx].push_back(
+                      {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, m_cost, s1_cost, dis12});
+                }
+              }
+              auto t1 = std::chrono::high_resolution_clock::now();
+              s2_time_seconds[s2_idx] =
+                  std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
+            },
+            [&](size_t s2_idx) {
+              total_time_seconds = total_time_seconds + s2_time_seconds[s2_idx];
+              stage2_time_seconds += s2_time_seconds[s2_idx];
+              for (auto& item : per_s2_stage3[s2_idx]) {
+                stage3_refs.push_back(std::move(item));
+              }
+              return true;
+            });
+      } else {
+        std::vector<std::unique_ptr<MultiPassBpDecoder>> s2_mp_decoders(args.num_threads);
+        parallel_for_shots_in_order(
+            num_s2_batches, args.num_threads,
+            [&](size_t thread_idx, size_t s2_idx) {
+              size_t k_start = s2_idx * s2_batch_size;
+              size_t k_end = std::min(k_start + s2_batch_size, suspect_refs.size());
+              std::vector<std::vector<uint64_t>> s2_syndromes;
+              s2_syndromes.reserve(k_end - k_start);
+              for (size_t k = k_start; k < k_end; ++k) {
+                const size_t s = suspect_refs[k].shot_idx;
+                s2_syndromes.emplace_back(shots[s].hits.begin(), shots[s].hits.end());
+              }
+              if (!s2_mp_decoders[thread_idx]) {
+                BPParams s2_params = params;
+                s2_params.random_schedule = true;
+                s2_params.random_seed = params.random_seed ^ 0x5555555555555555ULL;
+                s2_params.max_iter = std::max<size_t>(params.max_iter, 40);
+                s2_params.normalization_factor = 0.75f;
+                s2_params.osd_order = std::max(params.osd_order, 30);
+                s2_params.osd_weight = std::max(params.osd_weight, 2);
+                MultiPassBpConfig s2_cfg{
+                    s2_params, args.num_passes, {}, args.multipass_soft_reweight};
+                s2_mp_decoders[thread_idx] = std::make_unique<MultiPassBpDecoder>(dem, s2_cfg);
+              }
+              auto t0 = std::chrono::high_resolution_clock::now();
+              std::vector<uint8_t> s2_lc;
+              std::vector<double> s2_costs;
+              auto s2_preds =
+                  s2_mp_decoders[thread_idx]->decode_batch(s2_syndromes, &s2_lc, &s2_costs);
+              for (size_t loc = 0; loc < k_end - k_start; ++loc) {
+                const auto& ref = suspect_refs[k_start + loc];
+                const auto& stage1_obs = all_predictions[ref.batch_idx][ref.b];
+                const auto& stage2_obs = s2_preds[loc];
+                const bool dis12 = (stage1_obs != stage2_obs);
+                if (dis12) {
+                  const double s2_cost = (loc < s2_costs.size()) ? s2_costs[loc] : 1e9;
+                  const double s1_cost =
+                      (ref.b < all_pred_costs[ref.batch_idx].size())
+                          ? all_pred_costs[ref.batch_idx][ref.b]
+                          : 1e9;
+                  per_s2_stage3[s2_idx].push_back(
+                      {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, s2_cost, s1_cost, dis12});
+                }
+              }
+              auto t1 = std::chrono::high_resolution_clock::now();
+              s2_time_seconds[s2_idx] =
+                  std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
+            },
+            [&](size_t s2_idx) {
+              total_time_seconds = total_time_seconds + s2_time_seconds[s2_idx];
+              stage2_time_seconds += s2_time_seconds[s2_idx];
+              for (auto& item : per_s2_stage3[s2_idx]) {
+                stage3_refs.push_back(std::move(item));
+              }
+              return true;
+            });
+      }
     }
 
     if (!stage3_refs.empty()) {
       constexpr double kCostTieMargin = 0.05;
-      std::vector<Stage3Ref> astar_refs;
+      num_fallback_triggered = stage3_refs.size();
       std::vector<Stage3Ref> mp_astar_refs;
       std::vector<Stage3Ref> deep_bp_refs;
-      for (auto& item : stage3_refs) {
-        if (shots[item.shot_idx].hits.size() <= kMaxMonoAstarHits) {
-          astar_refs.push_back(std::move(item));
-        } else if (item.dis12) {
-          mp_astar_refs.push_back(std::move(item));
-        }
-      }
-      num_fallback_triggered = astar_refs.size() + mp_astar_refs.size();
 
-      if (!astar_refs.empty()) {
-        std::vector<double> s3_astar_time_seconds(astar_refs.size(), 0.0);
-        std::vector<uint8_t> astar_fallback_bp(astar_refs.size(), 0);
+      if (allow_mono) {
+        std::vector<double> s3_astar_time_seconds(stage3_refs.size(), 0.0);
+        std::vector<uint8_t> mono_fallback_mp(stage3_refs.size(), 0);
         parallel_for_shots_in_order(
-            astar_refs.size(), args.num_threads,
+            stage3_refs.size(), args.num_threads,
             [&](size_t thread_idx, size_t idx) {
-              const auto& ref = astar_refs[idx];
+              const auto& ref = stage3_refs[idx];
               if (!fallback_decoders[thread_idx]) {
                 TesseractConfig fb_cfg;
                 fb_cfg.dem = dem;
@@ -816,26 +876,23 @@ int main(int argc, char* argv[]) {
                                          shots[ref.shot_idx].hits.end());
               DecodeResult t_res = fallback_decoders[thread_idx]->decode_result(dets);
               if (!t_res.low_confidence) {
-                double best_cost = ref.stage1_cost;
-                std::vector<uint8_t> best_obs = all_predictions[ref.batch_idx][ref.b];
-                if (ref.dis12 && ref.mono_cost + kCostTieMargin < best_cost) {
-                  best_cost = ref.mono_cost;
-                  best_obs = ref.stage2_obs;
-                }
-                if (t_res.total_cost + kCostTieMargin < best_cost) {
-                  std::fill(best_obs.begin(), best_obs.end(), 0);
-                  for (int obs : t_res.predictions) {
-                    if (obs >= 0 && static_cast<size_t>(obs) < best_obs.size()) {
-                      best_obs[obs] = 1;
-                    }
+                std::vector<uint8_t> t_obs(num_observables, 0);
+                for (int obs : t_res.predictions) {
+                  if (obs >= 0 && static_cast<size_t>(obs) < t_obs.size()) {
+                    t_obs[obs] = 1;
                   }
                 }
-                if (best_obs != all_predictions[ref.batch_idx][ref.b]) {
+                const auto& s1_obs = all_predictions[ref.batch_idx][ref.b];
+                if (ref.dis12 && t_obs == ref.stage2_obs) {
                   num_fallback_substituted++;
-                  all_predictions[ref.batch_idx][ref.b] = std::move(best_obs);
+                  all_predictions[ref.batch_idx][ref.b] = ref.stage2_obs;
+                } else if (t_obs != s1_obs &&
+                           t_res.total_cost + kCostTieMargin < ref.stage2_cost) {
+                  num_fallback_substituted++;
+                  all_predictions[ref.batch_idx][ref.b] = std::move(t_obs);
                 }
               } else if (ref.dis12) {
-                astar_fallback_bp[idx] = 1;
+                mono_fallback_mp[idx] = 1;
               }
               auto t1 = std::chrono::high_resolution_clock::now();
               s3_astar_time_seconds[idx] =
@@ -846,11 +903,13 @@ int main(int argc, char* argv[]) {
               stage3_time_seconds += s3_astar_time_seconds[idx];
               return true;
             });
-        for (size_t idx = 0; idx < astar_refs.size(); ++idx) {
-          if (astar_fallback_bp[idx]) {
-            deep_bp_refs.push_back(std::move(astar_refs[idx]));
+        for (size_t idx = 0; idx < stage3_refs.size(); ++idx) {
+          if (mono_fallback_mp[idx]) {
+            mp_astar_refs.push_back(std::move(stage3_refs[idx]));
           }
         }
+      } else {
+        mp_astar_refs = std::move(stage3_refs);
       }
 
       if (!mp_astar_refs.empty()) {
@@ -901,7 +960,7 @@ int main(int argc, char* argv[]) {
                   mp_t_cfg.component_config.beam_climbing = false;
                   mp_t_cfg.component_config.no_revisit_dets = true;
                   mp_t_cfg.component_config.det_beam = 12;
-                  mp_t_cfg.component_config.pqlimit = 10000;
+                  mp_t_cfg.component_config.pqlimit = 50000;
                   mp_t_cfg.component_config.detector_orders =
                       make_detector_orders(4, DetectorOrder::Method::Index, 2384753);
                   s3_mp_decoders[thread_idx] =
@@ -918,11 +977,7 @@ int main(int argc, char* argv[]) {
                       t_obs[obs] = 1;
                     }
                   }
-                  // Arbitrate using Stage-1/Stage-2 soft-reweight BP costs plus A* agreement rather
-                  // than last_all_components_cost() (which uses hard reweighting), and keep Stage 1
-                  // without running deep BP when A* confirms Stage 1.
-                  if (t_obs == ref.stage2_obs &&
-                      ref.mono_cost + kCostTieMargin < ref.stage1_cost) {
+                  if (t_obs == ref.stage2_obs) {
                     num_fallback_substituted++;
                     all_predictions[ref.batch_idx][ref.b] = ref.stage2_obs;
                   } else if (t_obs != all_predictions[ref.batch_idx][ref.b]) {
@@ -991,8 +1046,8 @@ int main(int argc, char* argv[]) {
                 const double s3_cost = (loc < s3_costs.size()) ? s3_costs[loc] : 1e9;
                 double best_cost = ref.stage1_cost;
                 const std::vector<uint8_t>* best_obs = &all_predictions[ref.batch_idx][ref.b];
-                if (ref.mono_cost + kCostTieMargin < best_cost) {
-                  best_cost = ref.mono_cost;
+                if (!allow_mono && ref.stage2_cost + kCostTieMargin < best_cost) {
+                  best_cost = ref.stage2_cost;
                   best_obs = &ref.stage2_obs;
                 }
                 if (s3_cost + kCostTieMargin < best_cost) {

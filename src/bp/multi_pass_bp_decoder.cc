@@ -551,12 +551,11 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
     for (size_t s = 0; s < num_shots; ++s) {
       const uint8_t lc0 = comp_lc_saved[src_c][s];
       const uint8_t lc1 = comp_lc_saved[dst_c][s];
-      // Escalate final-pass near-tied OSD ambiguity, and multi-pass shots where Pass 1
-      // converged without OSD yet Pass 2 fell back to OSD; skip lc0 > 0 && lc1 == 2 since
-      // dual-OSD shots mostly represent clean dense errors rather than mis-reweighted splits.
+      // Escalate final-pass near-tied OSD ambiguity (reason 1) and any shot where either
+      // pass failed BP convergence and fell back to OSD (reason 2).
       if (lc1 == 1) {
         (*low_confidence_shots)[s] = 1;
-      } else if (src_c != dst_c && lc0 == 0 && lc1 == 2) {
+      } else if (lc0 != 0 || lc1 != 0) {
         (*low_confidence_shots)[s] = 2;
       }
     }
