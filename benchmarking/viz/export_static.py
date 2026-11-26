@@ -795,24 +795,30 @@ def _build_round_sweep_groups(fam_tags: List[str], family: str) -> List[Dict[str
         elif base.lower().startswith((family + "_").lower()):
             base = base[len(family) + 1:]
         grouped.setdefault(base, []).append((r_val, t))
-    groups: List[Dict[str, Any]] = []
     has_multi_r = any(len({rv for rv, _ in items}) >= 2 for items in grouped.values())
     if not has_multi_r:
         return []
+    sortable_groups: List[Tuple[Tuple[str, int, str, int, str], Dict[str, Any]]] = []
     for base, items in grouped.items():
-        items_sorted = sorted(items, key=lambda x: x[0])
         m_basis = re.search(r"(?:^|_)([XZ])$", base)
         basis_str = f" ({m_basis.group(1)})" if m_basis else ""
         clean_base = re.sub(r"(?:^|_)([XZ])$", "", base)
         m_d = re.search(r"_d(\d+)$", clean_base)
+        d_num = int(m_d.group(1)) if m_d else 0
         d_str = f"\nd={m_d.group(1)}{basis_str}" if m_d else basis_str
         code_name = re.sub(r"_d\d+$", "", clean_base).replace("_", " ")
-        label = f"{code_name}{d_str}".strip()
-        groups.append({
-            "label": label,
-            "rounds": [{"tag": t, "rLabel": f"r={rv}"} for rv, t in items_sorted],
-        })
-    return groups
+        header = f"{code_name}{d_str}".strip()
+        for rv, t in sorted(items, key=lambda x: (x[0], x[1])):
+            label = f"{header}\nr={rv}" if rv else header
+            sortable_groups.append((
+                (code_name, d_num, basis_str, rv, t),
+                {
+                    "label": label,
+                    "rounds": [{"tag": t, "rLabel": f"r={rv}"}],
+                },
+            ))
+    sortable_groups.sort(key=lambda pair: pair[0])
+    return [g for _, g in sortable_groups]
 
 
 def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dict[str, Any]:
@@ -840,6 +846,7 @@ def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dic
             cfg["size_scaling"] = {
                 "view_id": "size_scaling",
                 "preset_id": stem_prefix,
+                "family": fam,
                 "tab_label": f"{fam_short} vs AQ",
                 "title": f"{fam_short}: (a) LER vs AQ & (b) Decode CPU Time (Measured + Projected)",
                 "panel_a_block": f"(a) {fam_short} Block LER per Round vs. Circuit Size (±1σ · AQ vs. [O] / [O+])",
@@ -853,19 +860,35 @@ def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dic
             view_aliases[fam] = "size_scaling"
             view_aliases[stem_prefix] = "size_scaling"
             view_aliases[f"{stem_prefix}_ler"] = "size_scaling"
+            quick_groups.append({"family": fam, "label": f"All {fam_short}", "codes": tags_sorted})
         else:
             rgroups = _build_round_sweep_groups(tags, fam)
+            rsweep_tags = [r["tag"] for g in rgroups for r in g.get("rounds", []) if r.get("tag")] if rgroups else []
+            ordered_tags = rsweep_tags if rsweep_tags else tags
+            r_vals = sorted({int((CIRCUIT_META.get(t) or {}).get("r") or 0) for t in ordered_tags} - {0})
+            fam_qgroups: List[Dict[str, Any]] = []
+            if len(r_vals) >= 2:
+                for rv in r_vals:
+                    rv_tags = [t for t in ordered_tags if int((CIRCUIT_META.get(t) or {}).get("r") or 0) == rv]
+                    if rv_tags:
+                        fam_qgroups.append({"family": fam, "label": f"r={rv}", "codes": rv_tags})
+                fam_qgroups.append({"family": fam, "label": f"All {fam_short}", "codes": ordered_tags})
+            else:
+                fam_qgroups.append({"family": fam, "label": fam_short, "codes": ordered_tags})
             if rgroups:
                 cfg["round_sweep"] = {
                     "view_id": "round_sweep",
                     "preset_id": f"{stem_prefix}_rsweep",
+                    "family": fam,
                     "tab_label": f"{fam_short} Round Sweep",
                     "title": f"{fam_short} Round Sweep ([B], [M], [O], [O+])",
                     "groups": rgroups,
+                    "tags": ordered_tags,
+                    "quick_groups": fam_qgroups,
                     "decoders": ["B", "M", "O", "O+"],
                 }
                 view_aliases[f"{stem_prefix}_rsweep"] = "round_sweep"
-            quick_groups.append({"label": fam_short, "codes": tags})
+            quick_groups.extend(fam_qgroups)
     if view_aliases:
         cfg["view_aliases"] = view_aliases
     if quick_groups:
@@ -891,33 +914,61 @@ def _internal_presets(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> List[Dic
                 "props": {
                     "view": "size_scaling",
                     "preset": stem_prefix,
+                    "family": fam,
                     "codes": tags_sorted,
                     "decoders": ["AQ", "O+", "O", "M", "R", "G", "B", "L"],
                     "norm": "block",
                 },
             })
+            tradeoff_decs = [d for d in ["B", "G", "M", "O", "O+", "R", "T", "L"] if any((t, d) in by_key for t in tags_sorted)]
+            if not tradeoff_decs:
+                tradeoff_decs = ["B", "G", "M", "O", "O+", "R", "T", "L"]
+            presets.append({
+                "id": f"{stem_prefix}_tradeoff",
+                "label": f"{fam_short} Tradeoff",
+                "note": f"{fam_short} speed-accuracy tradeoff across decoders.",
+                "props": {
+                    "view": "tradeoff",
+                    "preset": f"{stem_prefix}_tradeoff",
+                    "family": fam,
+                    "codes": tags_sorted,
+                    "decoders": tradeoff_decs,
+                    "xScale": "log",
+                },
+            })
         else:
             rgroups = _build_round_sweep_groups(tags, fam)
+            rsweep_tags = [r["tag"] for g in rgroups for r in g.get("rounds", []) if r.get("tag")] if rgroups else []
+            ordered_tags = rsweep_tags if rsweep_tags else tags
             if rgroups:
                 presets.append({
                     "id": f"{stem_prefix}_rsweep",
                     "label": f"{fam_short} Round Sweep",
-                    "note": str(info.get("description") or f"Grouped shot LER and CPU time across round counts on {fam_short}."),
+                    "note": str(info.get("description") or f"Shot LER and CPU time across round counts on {fam_short}."),
                     "props": {
                         "view": "round_sweep",
                         "preset": f"{stem_prefix}_rsweep",
-                        "codes": tags,
+                        "family": fam,
+                        "codes": ordered_tags,
                         "decoders": ["B", "M", "O", "O+"],
                     },
                 })
+            r_vals_present = sorted({int((CIRCUIT_META.get(t) or {}).get("r") or 0) for t in ordered_tags} - {0})
+            min_r = r_vals_present[0] if len(r_vals_present) >= 2 else None
+            default_tradeoff_codes = (
+                [t for t in ordered_tags if int((CIRCUIT_META.get(t) or {}).get("r") or 0) == min_r]
+                if min_r is not None
+                else ordered_tags
+            )
             presets.append({
                 "id": stem_prefix,
-                "label": fam_short,
+                "label": f"{fam_short} Tradeoff",
                 "note": str(info.get("description") or f"{fam_short} speed-accuracy tradeoff ([B], [M], [O], [O+])."),
                 "props": {
                     "view": "tradeoff",
                     "preset": stem_prefix,
-                    "codes": tags,
+                    "family": fam,
+                    "codes": default_tradeoff_codes,
                     "decoders": ["B", "M", "O", "O+"],
                     "xScale": "log",
                 },

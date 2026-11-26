@@ -201,22 +201,13 @@
 
       var BASE_PRESETS = [
         {
-          id: "unified",
-          label: "All Families Tradeoff",
-          props: {
-            view: "tradeoff",
-            preset: "unified",
-            codes: ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", "bb_d12_gross_p0.004", "mitten_d10"],
-            decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
-          }
-        },
-        {
           id: "color_codes",
-          label: "Color Codes Tradeoff (d=5,7,9)",
+          label: "Color Codes Tradeoff",
           props: {
             view: "tradeoff",
             preset: "color_codes",
-            codes: ["cc_d5", "cc_d7", "cc_d9"],
+            family: "cc",
+            codes: ["cc_d7", "cc_d9"],
             decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
           }
         },
@@ -225,26 +216,19 @@
           label: "Color Code Scaling (d=3..23)",
           props: {
             view: "cc_scaling",
+            family: "cc",
+            distances: [3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23],
             decoders: ["B", "G", "M", "R", "O", "O+", "L"]
           }
         },
         {
           id: "bivariate_bicycle",
-          label: "BB (p=0.001) & Gross (p=0.004)",
+          label: "BB & Gross Tradeoff",
           props: {
             view: "tradeoff",
             preset: "bivariate_bicycle",
+            family: "bb",
             codes: ["bb_d6", "bb_d12_gross_p0.004"],
-            decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
-          }
-        },
-        {
-          id: "gross",
-          label: "Gross [[144,12,12]] (p=0.004)",
-          props: {
-            view: "tradeoff",
-            preset: "gross",
-            codes: ["bb_d12_gross_p0.004"],
             decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
           }
         },
@@ -253,6 +237,7 @@
           label: "BB [[72,12,6]] p-Sweep",
           props: {
             view: "bb_psweep",
+            family: "bb",
             code: "bb_d6",
             decoders: ["B", "G", "M", "R", "O", "O+", "L"]
           }
@@ -262,16 +247,18 @@
           label: "Gross [[144,12,12]] p-Sweep",
           props: {
             view: "bb_psweep",
+            family: "bb",
             code: "bb_d12_gross",
             decoders: ["B", "G", "M", "R", "O", "O+", "L"]
           }
         },
         {
           id: "mitten",
-          label: "Mitten [[150,30,10]]",
+          label: "Mitten [[150,30,10]] Tradeoff",
           props: {
             view: "tradeoff",
             preset: "mitten",
+            family: "mitten",
             codes: ["mitten_d10"],
             decoders: ["B", "G", "M", "O", "O+", "R", "T", "L"]
           }
@@ -282,6 +269,7 @@
           props: {
             view: "stage_breakdown",
             preset: "cc_d5_7_9_11",
+            family: "cc",
             distances: [5, 7, 9, 11],
             decoders: ["O+"]
           }
@@ -292,6 +280,7 @@
           props: {
             view: "stage_breakdown",
             preset: "all_families",
+            family: "all",
             code: "all_families",
             decoders: ["O+"]
           }
@@ -313,7 +302,9 @@
         extraPresets = extraPresets.concat(window.TESSERACT_INTERNAL_PRESETS);
       }
 
-      var rawPresets = BASE_PRESETS.slice(0, 8).concat(extraPresets, BASE_PRESETS.slice(8));
+      var splitIdx = BASE_PRESETS.findIndex(function (p) { return p.id === "stage_cc"; });
+      if (splitIdx === -1) splitIdx = BASE_PRESETS.length;
+      var rawPresets = BASE_PRESETS.slice(0, splitIdx).concat(extraPresets, BASE_PRESETS.slice(splitIdx));
       var seenPresetIds = {};
       function presetHasData(item) {
         if (!item || !item.props || seenPresetIds[item.id]) return false;
@@ -376,6 +367,8 @@
           return { props: Object.assign({}, PLOT_PRESETS[0].props), presetIdx: 0 };
         }
         var presetParam = qs.get("preset");
+        if (presetParam === "unified") presetParam = "color_codes";
+        else if (presetParam === "gross") presetParam = "bivariate_bicycle";
         var base = {};
         var presetIdx = -1;
         if (presetParam) {
@@ -394,13 +387,11 @@
           base.codes = codesParam.split(",").map(function (t) {
             return normalizeCodeToken(t, view);
           }).filter(Boolean);
-          delete base.preset;
           delete base.distances;
         }
         var distParam = qs.get("distances") || qs.get("d");
         if (distParam && !codesParam) {
           base.distances = distParam.split(",").map(function (n) { return parseInt(n, 10); }).filter(function (n) { return !isNaN(n); });
-          delete base.preset;
         }
         var codeParam = qs.get("code");
         if (codeParam) {
@@ -428,13 +419,25 @@
         presetButtons.forEach(function (entry) {
           var pr = entry.item.props;
           var match = (pr.view || "tradeoff") === state.view;
-          if (match && state.view === "tradeoff" && Array.isArray(pr.codes)) {
-            var activeInDs = pr.codes.filter(function (c) { return Boolean(availableCodes[c] || psweepCodes[c]); });
-            match = activeInDs.length === state.codes.length && activeInDs.every(function (c) { return state.codes.indexOf(c) !== -1; });
+          if (match && state.view === "tradeoff") {
+            if (pr.family && state.family) {
+              match = pr.family === state.family;
+            } else if (pr.preset && state.preset) {
+              match = pr.preset === state.preset;
+            } else if (Array.isArray(pr.codes) && Array.isArray(state.codes)) {
+              var activeInDs = pr.codes.filter(function (c) { return Boolean(availableCodes[c] || psweepCodes[c]); });
+              match = activeInDs.length === state.codes.length && activeInDs.every(function (c) { return state.codes.indexOf(c) !== -1; });
+            }
           } else if (match && state.view === "bb_psweep") {
             match = pr.code === state.code;
           } else if (match && state.view === "stage_breakdown") {
-            match = (pr.code === "all_families") ? state.codes.indexOf("bb_d6") !== -1 : state.codes.indexOf("bb_d6") === -1;
+            if (pr.family && state.family) {
+              match = pr.family === state.family;
+            } else if (pr.preset && state.preset) {
+              match = pr.preset === state.preset;
+            } else {
+              match = (pr.code === "all_families") ? state.codes.indexOf("bb_d6") !== -1 : state.codes.indexOf("bb_d6") === -1;
+            }
           } else if (match && pr.preset && state.preset) {
             match = pr.preset === state.preset;
           }
@@ -452,8 +455,13 @@
           if (state.scope) qs.set("scope", state.scope);
         } else if (state.view === "bb_psweep" && state.code) {
           qs.set("code", state.code);
-        } else if ((state.view === "tradeoff" || state.view === "stage_breakdown") && Array.isArray(state.codes) && state.codes.length > 0) {
-          qs.set("codes", state.codes.join(","));
+          if (state.family) qs.set("family", state.family);
+        } else {
+          if (state.preset) qs.set("preset", state.preset);
+          if (state.family) qs.set("family", state.family);
+          if ((state.view === "tradeoff" || state.view === "stage_breakdown" || state.view === "cc_scaling" || state.view === "size_scaling" || state.view === "round_sweep") && Array.isArray(state.codes) && state.codes.length > 0) {
+            qs.set("codes", state.codes.join(","));
+          }
         }
         if (state.view !== "stage_breakdown" && state.view !== "oplus_funnel" && Array.isArray(state.decoders) && state.decoders.length > 0) {
           qs.set("decoders", state.decoders.join(","));
@@ -507,6 +515,8 @@
           }
           syncUrlFromState({
             view: item.props.view || "tradeoff",
+            preset: item.props.preset || item.id,
+            family: item.props.family || "",
             codes: item.props.codes || (item.props.distances ? item.props.distances.map(function (d) { return "cc_d" + d; }) : []),
             decoders: item.props.decoders || [],
             code: item.props.code || "bb_d6",

@@ -371,26 +371,51 @@
 
     const mapTradeoffCode = (c) =>
       c === "bb_d12_gross" && circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : c;
+    const inferFamilyFromCodes = (codes) => {
+      const fams = Array.from(
+        new Set((codes || []).map((c) => circuitsMap[c] && circuitsMap[c].family).filter(Boolean))
+      );
+      return fams.length === 1 ? fams[0] : "";
+    };
+    const defaultCcTradeoff = () => {
+      const d79 = ["cc_d7", "cc_d9"].filter((c) => circuitsMap[c]);
+      return d79.length > 0 ? d79 : ["cc_d5", "cc_d7", "cc_d9"].filter((c) => circuitsMap[c]);
+    };
 
     let activeCodes = [];
     if (mode === "cc_scaling") {
-      activeCodes = allCcTags.slice();
+      if (Array.isArray(p.codes) && p.codes.length > 0) {
+        activeCodes = p.codes.filter((c) => circuitsMap[c] && allCcTags.includes(c));
+      } else if (Array.isArray(p.distances) && p.distances.length > 0) {
+        activeCodes = p.distances.map((d) => `cc_d${d}`).filter((c) => circuitsMap[c]);
+      }
+      if (activeCodes.length === 0) activeCodes = allCcTags.slice();
     } else if (mode === "bb_psweep") {
       activeCodes = [bbCode];
     } else if (mode === "tradeoff") {
       const grossTradeoff = circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : "bb_d12_gross";
-      if (p.preset === "unified") {
+      const requestedFam = p.family && p.family !== "all" ? p.family : "";
+      if (p.preset === "unified" || p.preset === "color_codes" || p.code === "cc") {
+        activeCodes = Array.isArray(p.codes) && p.codes.length > 0 && p.preset !== "unified"
+          ? p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c] && circuitsMap[c].family === "cc")
+          : defaultCcTradeoff();
+        if (activeCodes.length === 0) activeCodes = defaultCcTradeoff();
+      } else if (p.preset === "bivariate_bicycle" || p.preset === "gross" || p.code === "bb") {
         activeCodes = Array.isArray(p.codes) && p.codes.length > 0
-          ? p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c])
-          : ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", grossTradeoff, "mitten_d10"].filter((c) => circuitsMap[c]);
-      } else if (p.preset === "bivariate_bicycle" || p.code === "bb") {
-        activeCodes = Array.isArray(p.codes)
-          ? p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c])
+          ? p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c] && circuitsMap[c].family === "bb")
           : ["bb_d6", grossTradeoff].filter((c) => circuitsMap[c]);
+        if (activeCodes.length === 0) activeCodes = ["bb_d6", grossTradeoff].filter((c) => circuitsMap[c]);
       } else if (p.preset === "mitten" || p.code === "mitten_d10" || p.code === "mitten") {
         activeCodes = ["mitten_d10"].filter((c) => circuitsMap[c]);
       } else if (Array.isArray(p.codes) && p.codes.length > 0) {
-        activeCodes = p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c]);
+        const mapped = p.codes.map(mapTradeoffCode).filter((c) => circuitsMap[c]);
+        const targetFam = requestedFam || inferFamilyFromCodes(mapped) || (mapped[0] && circuitsMap[mapped[0]] && circuitsMap[mapped[0]].family) || "cc";
+        activeCodes = mapped.filter((c) => circuitsMap[c] && circuitsMap[c].family === targetFam);
+        if (activeCodes.length === 0) {
+          activeCodes = targetFam === "cc" ? defaultCcTradeoff() : tagsByFamily(targetFam);
+        }
+      } else if (requestedFam && tagsByFamily(requestedFam).length > 0) {
+        activeCodes = requestedFam === "cc" ? defaultCcTradeoff() : tagsByFamily(requestedFam);
       } else if (p.preset && tagsByFamily(p.preset).length > 0) {
         activeCodes = tagsByFamily(p.preset);
       } else if (p.code && tagsByFamily(p.code).length > 0) {
@@ -398,14 +423,27 @@
       } else if (Array.isArray(p.distances)) {
         activeCodes = p.distances.map((d) => `cc_d${d}`).filter((c) => circuitsMap[c]);
       } else {
-        activeCodes = ["cc_d5", "cc_d7", "cc_d9"].filter((c) => circuitsMap[c]);
+        activeCodes = defaultCcTradeoff();
       }
     } else if (mode === "round_sweep") {
-      activeCodes = rsweepTagList.length > 0 ? rsweepTagList : (Array.isArray(p.codes) ? p.codes.filter((c) => circuitsMap[c]) : []);
+      if (Array.isArray(p.codes) && p.codes.length > 0) {
+        activeCodes = p.codes.filter((c) => circuitsMap[c] && (rsweepTagList.length === 0 || rsweepTagList.includes(c)));
+      }
+      if (activeCodes.length === 0) {
+        activeCodes = rsweepTagList.slice();
+      }
     } else if (mode === "size_scaling") {
-      activeCodes = scaleTags.length > 0 ? scaleTags.slice() : (Array.isArray(p.codes) ? p.codes.filter((c) => circuitsMap[c]) : []);
+      if (Array.isArray(p.codes) && p.codes.length > 0) {
+        activeCodes = p.codes.filter((c) => circuitsMap[c] && (scaleTags.length === 0 || scaleTags.includes(c)));
+      }
+      if (activeCodes.length === 0) {
+        activeCodes = scaleTags.slice();
+      }
     } else if (mode === "stage_breakdown") {
-      if (p.preset === "all_families" || p.code === "all_families") {
+      const isAllStage = p.preset === "all_families" || p.code === "all_families" || p.family === "all";
+      if (Array.isArray(p.codes) && p.codes.length > 0) {
+        activeCodes = p.codes.filter((c) => circuitsMap[c]);
+      } else if (isAllStage) {
         const extraStageTags = allCircuitTags.filter((t) => circuitsMap[t] && circuitsMap[t].is_public === false);
         activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", "bb_d12_gross", "mitten_d10"]
           .concat(extraStageTags)
@@ -417,6 +455,28 @@
         activeCodes = d5to23.length > 0 ? d5to23 : ["cc_d5", "cc_d7", "cc_d9", "cc_d11"];
       }
     }
+
+    const formatFamLabel = (fam) =>
+      String(fam || "")
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+    let family =
+      mode === "cc_scaling"
+        ? "cc"
+        : mode === "bb_psweep"
+        ? "bb"
+        : mode === "round_sweep"
+        ? (p.family || rsCfg.family || inferFamilyFromCodes(activeCodes))
+        : mode === "size_scaling"
+        ? (p.family || ssCfg.family || inferFamilyFromCodes(activeCodes))
+        : mode === "stage_breakdown"
+        ? (p.family === "all" || p.preset === "all_families" || p.code === "all_families"
+            ? "all"
+            : (p.family || inferFamilyFromCodes(activeCodes) || "cc"))
+        : ((p.family && p.family !== "all" ? p.family : "") ||
+            inferFamilyFromCodes(activeCodes) ||
+            (p.preset === "bivariate_bicycle" || p.preset === "gross" ? "bb" : p.preset === "mitten" ? "mitten" : "cc"));
 
     const ssDecOrder = Array.isArray(ssCfg.decoders) ? ssCfg.decoders : SIZE_SCALING_DEC_ORDER;
     const rsDecOrder = Array.isArray(rsCfg.decoders) ? rsCfg.decoders : ROUND_SWEEP_DEC_ORDER;
@@ -448,9 +508,10 @@
       stageDecoder = "O";
     }
 
+    const resolvedPreset = (p.preset === "unified" ? "color_codes" : p.preset) || null;
     const lockSinglePlot = p.showPlotSwitcher !== true;
-    let plotTitle = p.title || "Unified Speed-Accuracy Tradeoff Explorer (Arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R], [T] & [L] Standalone)";
-    if (!p.title) {
+    let plotTitle = p.title || "";
+    if (!plotTitle) {
       if (mode === "cc_scaling") {
         plotTitle = "Superdense Color Codes (d = 3 .. 23, p = 0.001) · [B], [G], [M], [R], [L], [O], [O+] (No Telescopic)";
       } else if (mode === "bb_psweep") {
@@ -461,25 +522,28 @@
       } else if (mode === "stage_breakdown") {
         const decLbl = stageDecoder === "O+" ? "[O+] Tesseract BP-OSD+" : "[O] Tesseract-BP-OSD";
         plotTitle =
-          p.preset === "all_families" || p.code === "all_families"
+          family === "all"
             ? `Stage Shot-Flow & CPU Time Breakdown (${decLbl}) · All Code Families`
             : `Stage Shot-Flow & CPU Time Breakdown (${decLbl}) · Color Codes (d = 5 .. 23)`;
       } else if (mode === "round_sweep") {
         plotTitle = rsCfg.title || "Round-Count Sweep ([B], [M], [O], [O+])";
       } else if (mode === "size_scaling") {
         plotTitle = ssCfg.title || "Circuit Size Scaling: (a) LER vs Reference & (b) Decode CPU Time";
-      } else if (p.preset === "bivariate_bicycle" || p.code === "bb") {
-        plotTitle = "Speed-Accuracy Tradeoff · Bivariate Bicycle (p = 0.001) & Gross [[144,12,12]], p=0.004";
-      } else if (p.preset === "mitten" || p.code === "mitten_d10" || p.code === "mitten") {
+      } else if (family === "bb") {
+        plotTitle = "Speed-Accuracy Tradeoff · Bivariate Bicycle & Gross [[144,12,12]]";
+      } else if (family === "mitten") {
         plotTitle = "Speed-Accuracy Tradeoff · High-Rate Mitten Code [[150, 30, 10]]";
-      } else if (p.preset === "color_codes") {
-        plotTitle = "Speed-Accuracy Tradeoff · Superdense Color Codes (d = 5, 7, 9)";
+      } else if (family === "cc") {
+        plotTitle = "Speed-Accuracy Tradeoff · Superdense Color Codes (p = 0.001)";
+      } else {
+        plotTitle = `Speed-Accuracy Tradeoff · ${formatFamLabel(family)}`;
       }
     }
 
     return {
       mode,
-      preset: p.preset || null,
+      preset: resolvedPreset,
+      family,
       bbCode,
       stageDecoder,
       lockSinglePlot,
@@ -584,6 +648,8 @@
       if (props && typeof props.onStateChange === "function") {
         props.onStateChange({
           view: state.mode,
+          preset: state.preset || "",
+          family: state.family || "",
           codes: state.activeCodes.slice(),
           decoders: state.activeDecoders.slice(),
           code: state.bbCode,
@@ -651,28 +717,40 @@
             state.panY = 0;
             const grossTag = circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : "bb_d12_gross";
             if (m.id === "size_scaling") {
+              state.family = ssCfg.family || "";
+              state.preset = ssCfg.preset_id || "";
               state.activeCodes = scaleTags.slice();
               state.activeDecoders = ssDecOrder.slice();
             } else if (m.id === "cc_scaling") {
+              state.family = "cc";
+              state.preset = "cc_scaling";
               state.activeCodes = [
                 "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
                 "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"
               ].filter((c) => circuitsMap[c]);
               state.activeDecoders = ["B", "G", "M", "R", "O", "O+", "L"];
             } else if (m.id === "bb_psweep") {
+              state.family = "bb";
               state.bbCode = state.bbCode || "bb_d6";
               state.activeCodes = [state.bbCode];
               state.activeDecoders = ["B", "G", "M", "R", "O", "O+", "L"];
             } else if (m.id === "round_sweep") {
+              state.family = rsCfg.family || "";
+              state.preset = rsCfg.preset_id || "";
               state.activeCodes = rsweepTags.slice();
               state.activeDecoders = rsDecOrder.slice();
             } else if (m.id === "stage_breakdown") {
-              if (state.activeCodes.every((c) => scaleTags.includes(c))) {
+              state.family = "cc";
+              state.preset = "cc_d5_7_9_11";
+              if (state.activeCodes.every((c) => scaleTags.includes(c)) || !state.activeCodes.some((c) => c.startsWith("cc_d"))) {
                 state.activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11"].filter((c) => circuitsMap[c]);
               }
             } else if (m.id === "tradeoff") {
-              if (state.activeCodes.every((c) => scaleTags.includes(c))) {
-                state.activeCodes = ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", grossTag, "mitten_d10"].filter((c) => circuitsMap[c]);
+              state.family = "cc";
+              state.preset = "color_codes";
+              state.activeCodes = ["cc_d7", "cc_d9"].filter((c) => circuitsMap[c]);
+              if (state.activeCodes.length === 0) {
+                state.activeCodes = ["cc_d5", "cc_d7", "cc_d9"].filter((c) => circuitsMap[c]);
               }
               state.activeDecoders = ["B", "G", "M", "O", "O+", "R", "T", "L"];
             }
@@ -684,69 +762,109 @@
         });
       }
 
-      // Quick-select family buttons on Unified Tradeoff view
-      if (state.mode === "tradeoff") {
+      // Family-scoped quick-select buttons on Tradeoff and Round Sweep views
+      if (state.mode === "tradeoff" || state.mode === "round_sweep") {
         const circuitsMap = dataset.circuits || {};
         const viewConfigs = getViewConfigs(dataset);
+        const rsCfg = viewConfigs.round_sweep || {};
         const extraQuickGroups = Array.isArray(viewConfigs.quick_groups) ? viewConfigs.quick_groups : [];
-        const qLbl = document.createElement("span");
-        qLbl.className = "tviz-group-label";
-        qLbl.style.marginLeft = "6px";
-        qLbl.textContent = "Quick Select:";
-        row1.appendChild(qLbl);
-
+        const hasAnyTradeoffRec = (c) =>
+          DEC_ORDER.some((d) => {
+            const r = byKey[`${c}__${d}`];
+            return r && r.time_per_round > 0 && r.ler > 0;
+          });
+        const inferRowFamily = () => {
+          if (state.mode === "round_sweep") return state.family || rsCfg.family || "";
+          if (state.family && state.family !== "all") return state.family;
+          const fams = Array.from(
+            new Set(state.activeCodes.map((c) => circuitsMap[c] && circuitsMap[c].family).filter(Boolean))
+          );
+          return fams.length === 1 ? fams[0] : (fams[0] || "cc");
+        };
+        const activeFamily = inferRowFamily();
         const grossTag = circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : "bb_d12_gross";
-        const quickGroups = [
-          {
-            label: "All Families",
-            codes: ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", grossTag, "mitten_d10"]
-          },
-          {
-            label: "CC d=5..9",
-            codes: ["cc_d5", "cc_d7", "cc_d9"]
-          },
-          {
-            label: "CC All (d=3..23)",
-            codes: ["cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"]
-          },
-          {
-            label: "BB d=6 & Gross p=0.004",
-            codes: ["bb_d6", grossTag]
-          },
-          {
-            label: "Gross p=0.004",
-            codes: [grossTag]
-          },
-          {
-            label: "Mitten d=10",
-            codes: ["mitten_d10"]
-          }
-        ];
-        extraQuickGroups.forEach((qg) => {
-          if (qg && Array.isArray(qg.codes)) {
-            const present = qg.codes.filter((c) => circuitsMap[c]);
-            if (present.length > 0) quickGroups.push({ label: qg.label, codes: present });
-          }
-        });
 
-        quickGroups.forEach((qg) => {
-          const qb = document.createElement("button");
-          const exactMatch =
-            state.activeCodes.length === qg.codes.length &&
-            qg.codes.every((c) => state.activeCodes.includes(c));
-          qb.className = "tviz-pill quick-pill" + (exactMatch ? " active" : "");
-          qb.textContent = qg.label;
-          qb.onclick = () => {
-            state.activeCodes = qg.codes.filter((c) => dataset.circuits[c]);
-            state.zoom = 1.0;
-            state.panX = 0;
-            state.panY = 0;
-            renderToolbar();
-            draw();
-            notifyStateChange();
-          };
-          row1.appendChild(qb);
-        });
+        const rawQuickGroups = [];
+        if (state.mode === "round_sweep") {
+          const rsQuick = Array.isArray(rsCfg.quick_groups)
+            ? rsCfg.quick_groups
+            : extraQuickGroups.filter(
+                (qg) =>
+                  qg &&
+                  Array.isArray(qg.codes) &&
+                  (qg.family === activeFamily ||
+                    qg.codes.every((c) => circuitsMap[c] && circuitsMap[c].family === activeFamily))
+              );
+          rsQuick.forEach((qg) => {
+            if (qg && Array.isArray(qg.codes)) {
+              const present = qg.codes.filter((c) => circuitsMap[c]);
+              if (present.length > 0) rawQuickGroups.push({ label: qg.label, codes: present });
+            }
+          });
+        } else if (activeFamily === "cc") {
+          [
+            { label: "d=7, 9", codes: ["cc_d7", "cc_d9"] },
+            { label: "d=5..9", codes: ["cc_d5", "cc_d7", "cc_d9"] },
+            {
+              label: "All CC (d=3..23)",
+              codes: [
+                "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
+                "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"
+              ]
+            }
+          ].forEach((qg) => {
+            const present = qg.codes.filter((c) => circuitsMap[c] && hasAnyTradeoffRec(c));
+            if (present.length > 0) rawQuickGroups.push({ label: qg.label, codes: present });
+          });
+        } else if (activeFamily === "bb") {
+          const bbCand = [
+            { label: "BB d=6 & Gross p=0.004", codes: ["bb_d6", grossTag] },
+            { label: "Gross p=0.004", codes: [grossTag] }
+          ];
+          if (circuitsMap["bb_d12_gross"] && hasAnyTradeoffRec("bb_d12_gross")) {
+            bbCand.push({ label: "BB d=6 & Gross p=0.001", codes: ["bb_d6", "bb_d12_gross"] });
+          }
+          bbCand.forEach((qg) => {
+            if (qg.codes.every((c) => circuitsMap[c] && hasAnyTradeoffRec(c))) {
+              rawQuickGroups.push({ label: qg.label, codes: qg.codes.slice() });
+            }
+          });
+        } else if (activeFamily && activeFamily !== "mitten") {
+          extraQuickGroups.forEach((qg) => {
+            if (!qg || !Array.isArray(qg.codes)) return;
+            const qFam = qg.family || (qg.codes[0] && circuitsMap[qg.codes[0]] && circuitsMap[qg.codes[0]].family) || "";
+            if (qFam !== activeFamily) return;
+            const present = qg.codes.filter((c) => circuitsMap[c] && hasAnyTradeoffRec(c));
+            if (present.length > 0) rawQuickGroups.push({ label: qg.label, codes: present });
+          });
+        }
+
+        if (rawQuickGroups.length > 0) {
+          const qLbl = document.createElement("span");
+          qLbl.className = "tviz-group-label";
+          qLbl.style.marginLeft = "6px";
+          qLbl.textContent = "Quick Select:";
+          row1.appendChild(qLbl);
+
+          rawQuickGroups.forEach((qg) => {
+            const qb = document.createElement("button");
+            const exactMatch =
+              state.activeCodes.length === qg.codes.length &&
+              qg.codes.every((c) => state.activeCodes.includes(c));
+            qb.className = "tviz-pill quick-pill" + (exactMatch ? " active" : "");
+            qb.textContent = qg.label;
+            qb.onclick = () => {
+              state.activeCodes = qg.codes.filter((c) => dataset.circuits[c]);
+              state.zoom = 1.0;
+              state.panX = 0;
+              state.panY = 0;
+              renderToolbar();
+              draw();
+              notifyStateChange();
+            };
+            row1.appendChild(qb);
+          });
+        }
       }
 
       const rightControls = document.createElement("div");
@@ -815,10 +933,6 @@
       toolbar.appendChild(row1);
       toolbar.appendChild(rightControls);
 
-      if (state.lockSinglePlot && state.mode === "stage_breakdown") {
-        return;
-      }
-
       // Row 2: Code Toggles & Decoder Toggles
       const row2 = document.createElement("div");
       row2.className = "tviz-toolbar-row";
@@ -841,23 +955,82 @@
       const scaleAllTags = Array.isArray(ssCfg.tags)
         ? ssCfg.tags.filter((t) => circuitsMap[t])
         : allCircuitTags.filter((t) => circuitsMap[t] && circuitsMap[t].is_public === false && circuitsMap[t].iter !== undefined);
-      const grossPrefTag = circuitsMap["bb_d12_gross_p0.004"] ? "bb_d12_gross_p0.004" : "bb_d12_gross";
+      const rsweepTagList = Array.isArray(rsCfg.tags)
+        ? rsCfg.tags.filter((t) => circuitsMap[t])
+        : Array.isArray(rsCfg.groups)
+        ? rsCfg.groups.reduce(
+            (acc, g) => acc.concat((g.rounds || []).map((r) => r.tag).filter((t) => circuitsMap[t])),
+            []
+          )
+        : [];
+      const hasAnyTradeoffRec = (c) =>
+        DEC_ORDER.some((d) => {
+          const r = byKey[`${c}__${d}`];
+          return r && r.time_per_round > 0 && r.ler > 0;
+        });
+      const hasStageTelemetry = (c) =>
+        Boolean((byKey[`${c}__O+`] && byKey[`${c}__O+`].telemetry_ok) || (byKey[`${c}__O`] && byKey[`${c}__O`].telemetry_ok));
+      const dedupeList = (arr) => Array.from(new Set(arr));
+      const activeFamily =
+        state.family ||
+        (state.activeCodes[0] && circuitsMap[state.activeCodes[0]] && circuitsMap[state.activeCodes[0]].family) ||
+        "cc";
 
-      const candidateCodes =
-        state.mode === "tradeoff"
-          ? [
-              "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
-              "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23",
-              "bb_d6", grossPrefTag, "mitten_d10"
-            ].concat(extraTradeoffTags)
-          : state.mode === "bb_psweep"
-          ? ["bb_d6", "bb_d12_gross"]
-          : state.mode === "cc_scaling"
-          ? ["cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"]
-          : state.mode === "size_scaling"
-          ? scaleAllTags
-          : ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23", "bb_d6", grossPrefTag, "mitten_d10"]
-              .concat(scaleAllTags);
+      let candidateCodes = [];
+      if (state.mode === "tradeoff") {
+        if (activeFamily === "cc") {
+          candidateCodes = [
+            "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
+            "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"
+          ].filter((c) => circuitsMap[c] && hasAnyTradeoffRec(c));
+        } else if (activeFamily === "bb") {
+          candidateCodes = dedupeList(
+            ["bb_d6", "bb_d12_gross", "bb_d12_gross_p0.004"].concat(
+              allCircuitTags.filter((t) => circuitsMap[t] && circuitsMap[t].family === "bb")
+            )
+          ).filter((c) => circuitsMap[c] && hasAnyTradeoffRec(c));
+        } else if (activeFamily === "mitten") {
+          candidateCodes = allCircuitTags.filter(
+            (t) => circuitsMap[t] && circuitsMap[t].family === "mitten" && hasAnyTradeoffRec(t)
+          );
+        } else {
+          const orderedSrc =
+            rsCfg.family === activeFamily && rsweepTagList.length > 0
+              ? rsweepTagList
+              : ssCfg.family === activeFamily && scaleAllTags.length > 0
+              ? scaleAllTags
+              : [];
+          candidateCodes = dedupeList(orderedSrc.concat(allCircuitTags)).filter(
+            (t) => circuitsMap[t] && circuitsMap[t].family === activeFamily && hasAnyTradeoffRec(t)
+          );
+        }
+      } else if (state.mode === "bb_psweep") {
+        candidateCodes = ["bb_d6", "bb_d12_gross"].filter((c) => circuitsMap[c]);
+      } else if (state.mode === "cc_scaling") {
+        candidateCodes = [
+          "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
+          "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"
+        ].filter((c) => circuitsMap[c]);
+      } else if (state.mode === "size_scaling") {
+        candidateCodes = scaleAllTags;
+      } else if (state.mode === "round_sweep") {
+        candidateCodes = dedupeList(rsweepTagList);
+      } else if (state.mode === "stage_breakdown") {
+        if (activeFamily === "cc" || state.preset === "cc_d5_7_9_11") {
+          candidateCodes = [
+            "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
+            "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"
+          ].filter((c) => circuitsMap[c] && hasStageTelemetry(c));
+        } else {
+          candidateCodes = dedupeList(
+            [
+              "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15",
+              "cc_d17", "cc_d19", "cc_d21", "cc_d23", "bb_d6", "bb_d12_gross",
+              "bb_d12_gross_p0.004", "mitten_d10"
+            ].concat(scaleAllTags, extraTradeoffTags)
+          ).filter((c) => circuitsMap[c] && hasStageTelemetry(c));
+        }
+      }
 
       const markerSymbol = (m) => {
         if (m === "^") return "▲";
@@ -872,68 +1045,72 @@
         return "●";
       };
 
-      if (state.mode !== "size_scaling" && state.mode !== "round_sweep") {
-        const codeLbl = document.createElement("span");
-        codeLbl.className = "tviz-group-label";
-        codeLbl.textContent =
-          state.mode === "cc_scaling"
-            ? "Distances:"
-            : state.mode === "bb_psweep"
-            ? "BB Code:"
-            : "Toggle Codes:";
-        codeGroup.appendChild(codeLbl);
+      const codeLbl = document.createElement("span");
+      codeLbl.className = "tviz-group-label";
+      codeLbl.textContent =
+        state.mode === "cc_scaling"
+          ? "Distances:"
+          : state.mode === "bb_psweep"
+          ? "BB Code:"
+          : state.mode === "size_scaling"
+          ? "Sizes:"
+          : "Circuits:";
+      codeGroup.appendChild(codeLbl);
 
-        if (state.mode === "cc_scaling" && state.lockSinglePlot) {
-          const rangeBadge = document.createElement("span");
-          rangeBadge.style.cssText =
-            "font-family:'Space Mono',monospace; font-size:0.65rem; font-weight:600; padding:2px 8px; border-radius:4px; background:#fefce8; border:1px solid #fde047; color:#854d0e; display:inline-flex; align-items:center; gap:5px;";
-          rangeBadge.textContent = "d = 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23 (q = 13 .. 793)";
-          codeGroup.appendChild(rangeBadge);
-        } else {
-          candidateCodes.forEach((cTag) => {
-            const cm = dataset.circuits[cTag];
-            if (!cm) return;
-            const shortName =
-              cm.short_label ||
-              cTag
-                .replace("cc_d", "CC d=")
-                .replace("bb_d6", "BB d=6")
-                .replace("bb_d12_gross_p0.004", "Gross [[144,12,12]], p=0.004")
-                .replace("bb_d12_gross", "BB d=12 (Gross)")
-                .replace("mitten_d10", "Mitten d=10");
-
-            const pill = document.createElement("button");
-            const isActive =
-              state.mode === "bb_psweep" ? state.bbCode === cTag : state.activeCodes.includes(cTag);
-            pill.className = "tviz-pill" + (isActive ? " active" : "");
-            const sym = document.createElement("span");
-            sym.style.color = isActive
-              ? "#ffffff"
-              : cm.fill_color === "#f5c242"
-              ? "#d99b00"
-              : cm.fill_color || "#1967d2";
-            sym.textContent = markerSymbol(cm.marker);
-            pill.appendChild(sym);
-            const lbl = document.createElement("span");
-            lbl.textContent = shortName;
-            pill.appendChild(lbl);
-            pill.onclick = () => {
-              if (state.mode === "bb_psweep") {
-                state.bbCode = cTag;
-                state.activeCodes = [cTag];
-              } else if (isActive && state.activeCodes.length > 1) {
-                state.activeCodes = state.activeCodes.filter((x) => x !== cTag);
-              } else if (!isActive) {
-                state.activeCodes.push(cTag);
-              }
-              renderToolbar();
-              draw();
-              notifyStateChange();
-            };
-            codeGroup.appendChild(pill);
-          });
+      candidateCodes.forEach((cTag) => {
+        const cm = dataset.circuits[cTag];
+        if (!cm) return;
+        let shortName =
+          cm.short_label ||
+          cTag
+            .replace("cc_d", "CC d=")
+            .replace("bb_d6", "BB d=6")
+            .replace("bb_d12_gross_p0.004", "Gross [[144,12,12]], p=0.004")
+            .replace("bb_d12_gross", "BB d=12 (Gross)")
+            .replace("mitten_d10", "Mitten d=10");
+        if (
+          cm.is_public === false &&
+          cm.r &&
+          (state.mode === "round_sweep" ||
+            candidateCodes.some((c) => circuitsMap[c] && circuitsMap[c].r && circuitsMap[c].r !== cm.r)) &&
+          !/\br=/.test(shortName)
+        ) {
+          shortName += ` r=${cm.r}`;
         }
-      }
+
+        const pill = document.createElement("button");
+        const isActive =
+          state.mode === "bb_psweep" ? state.bbCode === cTag : state.activeCodes.includes(cTag);
+        pill.className = "tviz-pill" + (isActive ? " active" : "");
+        const sym = document.createElement("span");
+        sym.style.color = isActive
+          ? "#ffffff"
+          : cm.fill_color === "#f5c242"
+          ? "#d99b00"
+          : cm.fill_color || "#1967d2";
+        sym.textContent = markerSymbol(cm.marker);
+        pill.appendChild(sym);
+        const lbl = document.createElement("span");
+        lbl.textContent = shortName;
+        pill.appendChild(lbl);
+        pill.onclick = () => {
+          if (state.mode === "bb_psweep") {
+            state.bbCode = cTag;
+            state.activeCodes = [cTag];
+          } else if (isActive && state.activeCodes.length > 1) {
+            state.activeCodes = state.activeCodes.filter((x) => x !== cTag);
+          } else if (!isActive) {
+            const nextSet = new Set(state.activeCodes);
+            nextSet.add(cTag);
+            const ordered = candidateCodes.filter((x) => nextSet.has(x));
+            state.activeCodes = ordered.length > 0 ? ordered : Array.from(nextSet);
+          }
+          renderToolbar();
+          draw();
+          notifyStateChange();
+        };
+        codeGroup.appendChild(pill);
+      });
       row2.appendChild(codeGroup);
 
       if (state.mode === "stage_breakdown") {
@@ -2210,8 +2387,12 @@
       const panelW = Math.max(100, (W - padL - padR - gapMid) / 2);
       const plotH = Math.max(100, H - padT - padB);
 
-      const stageDec = state.stageDecoder || "O";
-      const tags = state.activeCodes.filter((t) => byKey[`${t}__${stageDec}`]);
+      let stageDec = state.stageDecoder || "O";
+      let tags = state.activeCodes.filter((t) => byKey[`${t}__${stageDec}`]);
+      if (tags.length === 0 && stageDec === "O+") {
+        stageDec = "O";
+        tags = state.activeCodes.filter((t) => byKey[`${t}__O`]);
+      }
       if (tags.length === 0) return;
       const allCc = tags.every((t) => t.startsWith("cc_d"));
 
@@ -2904,7 +3085,11 @@
     }
 
     function drawCcScaling(ctx, W, H) {
-      const distances = [3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23];
+      const allDistances = [3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23];
+      const selectedDistances = allDistances.filter((d) => state.activeCodes.includes(`cc_d${d}`));
+      const distances = selectedDistances.length > 0 ? selectedDistances : allDistances;
+      const minD = Math.min(...distances);
+      const maxD = Math.max(...distances);
       drawStackedDualPanel(ctx, W, H, {
         legendPos: "top-left",
         topTitle: (isLog) =>
@@ -2912,12 +3097,13 @@
             ? "(a) Per-Logical LER per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [O])"
             : "(a) Logical Error Rate per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [O])",
         botTitle: "(b) Decode CPU Time per Round (seconds) vs. Distance d (Hollow + Dashed = <=64-Shot Timing Estimates at d>=15)",
-        xLabel: "Code Distance d (Superdense Color Code Z-Memory, r = d, q = 13 .. 793)",
+        xLabel: `Code Distance d (Superdense Color Code Z-Memory, r = d, d=${minD}..${maxD})`,
         xTicks: distances.map((d) => ({ val: d, label: `d=${d}` })),
         getX: (rec) => Number(rec.d),
         mapX: (dVal, padL, plotW) => {
           const inset = 22;
-          const t = (dVal - 3) / (23 - 3);
+          if (maxD === minD) return padL + plotW / 2;
+          const t = (dVal - minD) / (maxD - minD);
           return padL + inset + t * (plotW - 2 * inset);
         },
         getRecordsForDecoder: (decId) => {
@@ -2978,14 +3164,6 @@
     }
 
     function drawRoundSweep(ctx, W, H) {
-      const padL = 68;
-      const padR = 24;
-      const padT = 38;
-      const padB = 56;
-      const gapMid = 64;
-      const panelW = Math.max(120, (W - padL - padR - gapMid) / 2);
-      const plotH = Math.max(120, H - padT - padB);
-
       const decColors = { B: "#202124", M: "#1967D2", O: "#008080", "O+": "#D97706" };
       const viewConfigs = getViewConfigs(dataset);
       const rsCfg = viewConfigs.round_sweep || {};
@@ -2994,13 +3172,25 @@
       if (decList.length === 0) return;
       const isLogical = state.yNorm === "per_logical";
 
-      const groups = Array.isArray(rsCfg.groups)
-        ? rsCfg.groups.map((g) => ({
-            label: g.label,
-            rounds: Array.isArray(g.rounds) ? g.rounds.slice() : []
-          }))
-        : [];
+      const rawGroups = Array.isArray(rsCfg.groups) ? rsCfg.groups : [];
+      const groups = rawGroups
+        .map((g) => ({
+          label: g.label,
+          rounds: Array.isArray(g.rounds)
+            ? g.rounds.filter((r) => state.activeCodes.length === 0 || state.activeCodes.includes(r.tag))
+            : []
+        }))
+        .filter((g) => g.rounds.length > 0);
       if (groups.length === 0) return;
+
+      const maxLabelLines = Math.max(2, ...groups.map((g) => String(g.label || "").split("\n").length));
+      const padL = 68;
+      const padR = 24;
+      const padT = 38;
+      const padB = maxLabelLines >= 3 ? 64 : 56;
+      const gapMid = 64;
+      const panelW = Math.max(120, (W - padL - padR - gapMid) / 2);
+      const plotH = Math.max(120, H - padT - padB);
 
       function shotLerInfo(rec) {
         if (!rec || !(rec.num_shots > 0)) return null;
@@ -3025,6 +3215,7 @@
       const timeVals = [];
       groups.forEach((g) => {
         g.bars = [];
+        const multiRoundInGroup = g.rounds.length > 1 || new Set(g.rounds.map((x) => x.rLabel)).size > 1;
         g.rounds.forEach((rnd) => {
           const availDecs = decList.filter((dId) => byKey[`${rnd.tag}__${dId}`]);
           availDecs.forEach((dId) => {
@@ -3032,9 +3223,12 @@
             const lerInfo = shotLerInfo(rec);
             if (lerInfo) lerVals.push(lerInfo.val);
             if (rec && rec.time_per_shot > 0) timeVals.push(rec.time_per_shot);
+            const barLabel = multiRoundInGroup
+              ? (decList.length > 1 ? `${rnd.rLabel}[${dId}]` : rnd.rLabel)
+              : `[${dId}]`;
             g.bars.push({
               tag: rnd.tag,
-              rLabel: decList.length > 1 ? `${rnd.rLabel}[${dId}]` : rnd.rLabel,
+              rLabel: barLabel,
               dId,
               color: decColors[dId] || "#008080",
               rec,
@@ -3164,14 +3358,14 @@
             }
 
             ctx.fillStyle = "#334155";
-            ctx.font = "600 7.6px 'Google Sans', sans-serif";
+            ctx.font = groups.length * decList.length > 18 ? "600 6.8px 'Google Sans', sans-serif" : "600 7.6px 'Google Sans', sans-serif";
             ctx.textAlign = "center";
             ctx.textBaseline = "top";
             ctx.fillText(b.rLabel, bx + barW / 2, yBot + 4);
 
             const valLabel = pan.isTime ? formatTime(val) : b.lerInfo.label;
             ctx.fillStyle = b.color;
-            ctx.font = "600 7.8px 'Google Sans', 'Space Mono', sans-serif";
+            ctx.font = groups.length * decList.length > 18 ? "600 6.6px 'Google Sans', 'Space Mono', sans-serif" : "600 7.8px 'Google Sans', 'Space Mono', sans-serif";
             ctx.textBaseline = "bottom";
             ctx.fillText(valLabel, bx + barW / 2, Math.max(padT + 12, yTop - 3));
 
@@ -3187,11 +3381,11 @@
 
           const lines = g.label.split("\n");
           ctx.fillStyle = "#202124";
-          ctx.font = "600 9.2px 'Google Sans', sans-serif";
+          ctx.font = groups.length > 5 ? "600 8.2px 'Google Sans', sans-serif" : "600 9.2px 'Google Sans', sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "top";
           lines.forEach((ln, lIdx) => {
-            ctx.fillText(ln, gcx, padT + plotH + 17 + lIdx * 11);
+            ctx.fillText(ln, gcx, padT + plotH + 17 + lIdx * 10);
           });
         });
 
