@@ -177,8 +177,9 @@
     <span>Static Exporter: <code>python3 benchmarking/viz/export_static.py</code></span>
   </footer>
 
-  <script src="datasets.js?v=20261121_0820"></script>
-  <script src="plot_widget.js?v=20261121_0820"></script>
+  <script src="datasets.js?v=20261126_0545"></script>
+  <script src="plot_widget.js?v=20261126_0545"></script>
+  <script src="oplus_funnel_widget.js?v=20261126_0545"></script>
   <script>
     (function () {
       var ds = window.TESSERACT_VIZ_DATASETS || window.TESSERACT_DATASETS || {};
@@ -294,6 +295,13 @@
             code: "all_families",
             decoders: ["O+"]
           }
+        },
+        {
+          id: "oplus_funnel",
+          label: "[O+] Shot Funnel",
+          props: {
+            view: "oplus_funnel"
+          }
         }
       ];
 
@@ -318,7 +326,7 @@
           var target = p.code || "bb_d6";
           return Boolean(psweepCodes[target]);
         }
-        if (v === "stage_breakdown") {
+        if (v === "stage_breakdown" || v === "oplus_funnel") {
           return hasStageTelemetry;
         }
         if (Array.isArray(p.codes) && p.codes.length > 0) {
@@ -410,6 +418,9 @@
         if (xParam === "log" || xParam === "linear") {
           base.xScale = xParam;
         }
+        if (qs.get("p")) base.p = qs.get("p");
+        if (qs.get("family")) base.family = qs.get("family");
+        if (qs.get("scope")) base.scope = qs.get("scope");
         return { props: base, presetIdx: presetIdx };
       }
 
@@ -434,12 +445,17 @@
       function syncUrlFromState(state) {
         var qs = new URLSearchParams();
         qs.set("view", state.view);
-        if (state.view === "bb_psweep" && state.code) {
+        if (state.view === "oplus_funnel") {
+          if (state.code) qs.set("code", state.code);
+          if (state.p) qs.set("p", state.p);
+          if (state.family) qs.set("family", state.family);
+          if (state.scope) qs.set("scope", state.scope);
+        } else if (state.view === "bb_psweep" && state.code) {
           qs.set("code", state.code);
         } else if ((state.view === "tradeoff" || state.view === "stage_breakdown") && Array.isArray(state.codes) && state.codes.length > 0) {
           qs.set("codes", state.codes.join(","));
         }
-        if (state.view !== "stage_breakdown" && Array.isArray(state.decoders) && state.decoders.length > 0) {
+        if (state.view !== "stage_breakdown" && state.view !== "oplus_funnel" && Array.isArray(state.decoders) && state.decoders.length > 0) {
           qs.set("decoders", state.decoders.join(","));
         }
         if (state.norm && state.norm !== "block") {
@@ -465,6 +481,14 @@
         var mountProps = Object.assign({}, props || {}, {
           onStateChange: syncUrlFromState
         });
+        if (mountProps.view === "oplus_funnel") {
+          if (window.TesseractViz && typeof window.TesseractViz.oplus_funnel_widget === "function") {
+            activeCtrl = window.TesseractViz.oplus_funnel_widget(mountEl, mountProps);
+          } else {
+            mountEl.innerHTML = '<div style="padding:24px;color:#b91c1c;"><code>oplus_funnel_widget.js</code> not loaded.</div>';
+          }
+          return;
+        }
         if (window.TesseractPlotWidget && typeof window.TesseractPlotWidget.mount === "function") {
           activeCtrl = window.TesseractPlotWidget.mount(mountEl, mountProps);
         } else {
@@ -478,6 +502,9 @@
         btn.textContent = item.label;
         btn.addEventListener("click", function () {
           mountBenchmark(item.props);
+          if (item.props.view === "oplus_funnel") {
+            return;
+          }
           syncUrlFromState({
             view: item.props.view || "tradeoff",
             codes: item.props.codes || (item.props.distances ? item.props.distances.map(function (d) { return "cc_d" + d; }) : []),

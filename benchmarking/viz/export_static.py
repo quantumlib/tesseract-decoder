@@ -5097,7 +5097,7 @@ def generate_all(
     if x20_out_dir is not None:
         x20_out_dir = x20_out_dir.resolve()
         x20_out_dir.mkdir(parents=True, exist_ok=True)
-        for asset_name in ("explorer.html", "plot_widget.js", "bposd_plus_funnel_explorer.js", "bp_osd_isd_pipeline.js"):
+        for asset_name in ("explorer.html", "plot_widget.js", "bposd_plus_funnel_explorer.js", "bp_osd_isd_pipeline.js", "oplus_funnel_widget.js"):
             src_asset = VIZ_DIR / asset_name
             if src_asset.exists():
                 dst_asset = x20_out_dir / asset_name
