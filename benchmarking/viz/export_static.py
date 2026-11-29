@@ -5158,7 +5158,7 @@ def generate_all(
                     if marker in html_txt and "internal_presets.js" not in html_txt:
                         html_txt = html_txt.replace(
                             marker,
-                            '<script src="internal_presets.js?v=20261121_0850"></script>\n  ' + marker,
+                            '<script src="internal_presets.js?v=20261129_1926"></script>\n  ' + marker,
                             1,
                         )
                     dst_asset.write_text(html_txt)
