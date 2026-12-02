@@ -347,4 +347,157 @@ TEST(OsdPostProcessorTest, AdaptiveKStarWindowAndFallback) {
   EXPECT_EQ(i_sat_fallback, i_sat0);
 }
 
+TEST(OsdPostProcessorTest, ClusterDecomposedLocalOsdSolvesMultiClusterLargeGraph) {
+  // Large Tanner graph (>1024 detectors) with 3 disconnected residual clusters and
+  // 1100 low-|LLR| decoy variables in converged regions. Cluster-decomposed local OSD
+  // must solve all 3 clusters optimally with tiny pivot count and exact syndrome match.
+  const size_t num_checks = 1200;
+  std::vector<LLR_INT> priors;
+  std::vector<std::vector<size_t>> var_checks;
+  std::vector<std::vector<int>> hyperedge_observables;
+
+  auto add_var = [&](double llr, std::vector<size_t> checks, std::vector<int> obs) -> size_t {
+    size_t id = priors.size();
+    priors.push_back(llr_double_to_int(llr));
+    var_checks.push_back(std::move(checks));
+    hyperedge_observables.push_back(std::move(obs));
+    return id;
+  };
+
+  // Cluster A (checks 0, 1): two expensive deg-1 pivots (cost 5.0) vs one cheap deg-2 var (cost 2.2).
+  size_t a0 = add_var(5.0, {0}, {});
+  size_t a1 = add_var(5.0, {1}, {});
+  size_t a_best = add_var(2.2, {0, 1}, {0});
+
+  // Cluster B (checks 400, 401): includes a false-positive e_hard=1 on check 400 (cost 6.0)
+  // that must be unflipped while selecting the true deg-2 error (cost 2.5).
+  size_t b_fp = add_var(6.0, {400}, {1});
+  size_t b_p1 = add_var(5.0, {401}, {});
+  size_t b_best = add_var(2.5, {400, 401}, {2});
+
+  // Cluster C (checks 800, 801): pair of pivots vs cheap deg-2 error.
+  size_t c0 = add_var(5.0, {800}, {});
+  size_t c1 = add_var(5.0, {801}, {});
+  size_t c_best = add_var(2.4, {800, 801}, {3});
+
+  // 1100 decoy variables on already-converged checks 10..390 and 410..790 and 810..1199.
+  std::vector<size_t> decoys;
+  for (size_t d = 10; d < num_checks; ++d) {
+    if (d == 400 || d == 401 || d == 800 || d == 801) continue;
+    decoys.push_back(add_var(3.0, {d}, {}));
+  }
+
+  const size_t num_vars = priors.size();
+  TannerGraph graph(num_vars, num_checks, priors);
+  for (size_t v = 0; v < num_vars; ++v) {
+    for (size_t c : var_checks[v]) graph.add_edge(v, c);
+  }
+  graph.build();
+
+  std::vector<LLR_INT> posteriors(num_vars, llr_double_to_int(4.0));
+  for (size_t dv : decoys) posteriors[dv] = llr_double_to_int(0.05);  // Lowest |LLR| globally
+  posteriors[a0] = llr_double_to_int(0.5);
+  posteriors[a1] = llr_double_to_int(0.6);
+  posteriors[a_best] = llr_double_to_int(1.8);
+  posteriors[b_fp] = llr_double_to_int(-15.0);  // Saturated false positive
+  posteriors[b_p1] = llr_double_to_int(0.5);
+  posteriors[b_best] = llr_double_to_int(1.7);
+  posteriors[c0] = llr_double_to_int(0.5);
+  posteriors[c1] = llr_double_to_int(0.6);
+  posteriors[c_best] = llr_double_to_int(1.9);
+
+  std::vector<uint64_t> dets = {0, 1, 400, 401, 800, 801};
+  OsdPostProcessor osd(graph, 10, 2, /*osd_truncation_factor=*/1.2f);
+  std::vector<size_t> errs;
+  auto obs = osd.process(BPResult{false, 20}, posteriors, dets, hyperedge_observables, &errs);
+
+  // Verify exact optimal solution: a_best, b_best, c_best (and b_fp unflipped).
+  ASSERT_EQ(obs.size(), 4u);
+  EXPECT_EQ(obs[0], 1);
+  EXPECT_EQ(obs[1], 0);
+  EXPECT_EQ(obs[2], 1);
+  EXPECT_EQ(obs[3], 1);
+  EXPECT_EQ(errs, (std::vector<size_t>{a_best, b_best, c_best}));
+  // Decoy columns in converged regions must not be pivoted.
+  EXPECT_LT(osd.profile().sum_pivots_found, 30u);
+}
+
+TEST(OsdPostProcessorTest, ClusterDecomposedLocalOsdExpandsMultiHopChain) {
+  // 4-hop chain between defects D0 and D4 on a >1024-detector graph forces adaptive
+  // multi-round expansion beyond radius-1 before finding the exact 4-edge chain.
+  const size_t num_checks = 1100;
+  const size_t num_vars = 4;
+  std::vector<LLR_INT> priors(num_vars, llr_double_to_int(3.0));
+  TannerGraph graph(num_vars, num_checks, priors);
+  graph.add_edge(0, 0);
+  graph.add_edge(0, 1);
+  graph.add_edge(1, 1);
+  graph.add_edge(1, 2);
+  graph.add_edge(2, 2);
+  graph.add_edge(2, 3);
+  graph.add_edge(3, 3);
+  graph.add_edge(3, 4);
+  graph.build();
+
+  std::vector<std::vector<int>> hyperedge_observables = {{0}, {}, {}, {}};
+  std::vector<LLR_INT> posteriors(num_vars, llr_double_to_int(1.0));
+  OsdPostProcessor osd(graph, 10, 2, /*osd_truncation_factor=*/1.2f);
+  std::vector<size_t> errs;
+  auto obs = osd.process(BPResult{false, 20}, posteriors, {0, 4}, hyperedge_observables, &errs);
+  ASSERT_EQ(obs.size(), 1u);
+  EXPECT_EQ(obs[0], 1);
+  EXPECT_EQ(errs, (std::vector<size_t>{0, 1, 2, 3}));
+}
+
+TEST(OsdPostProcessorTest, RecombineErrorSetsAdoptsDisconnectedBetterCycles) {
+  // Two disconnected 4-cycles:
+  //   Cycle A (D0..D3, L0): path1 = {v0} (p=0.02, cheap, L0=1), path2 = {v1,v2} (p=0.005 each, expensive, L0=0)
+  //   Cycle B (D4..D7, L1): path1 = {v3,v4} (p=0.005 each, expensive, L1=0), path2 = {v5} (p=0.02, cheap, L1=1)
+  // Candidate 1 wins Cycle A (cost(A_1) < cost(A_2)), loses Cycle B (cost(B_1) > cost(B_2)).
+  // Candidate 2 loses Cycle A, wins Cycle B, with slightly higher global cost than Candidate 1.
+  // Exact cycle-component recombination must adopt Cycle A from Cand 1 and Cycle B from Cand 2,
+  // achieving strictly lower cost than both individual candidates and L0=1, L1=1.
+  stim::DetectorErrorModel dem(R"DEM(
+    error(0.02) D0 D2 L0
+    error(0.005) D0 D1
+    error(0.005) D1 D2
+    error(0.004) D4 D5
+    error(0.004) D5 D6
+    error(0.02) D4 D6 L1
+    detector D0
+    detector D1
+    detector D2
+    detector D3
+    detector D4
+    detector D5
+    detector D6
+    detector D7
+    logical_observable L0
+    logical_observable L1
+  )DEM");
+
+  BPParams params = BPParams::Osd(20, 10, 2);
+  TesseractBpDecoder decoder(dem, params);
+
+  // Cand 1: {v0 (D0 D2, cheap), v3 (D4 D5), v4 (D5 D6, expensive)} -> L0=1, L1=0
+  std::vector<size_t> best_errs = {0, 3, 4};
+  // Cand 2: {v1 (D0 D1), v2 (D1 D2, expensive), v5 (D4 D6, cheap)} -> L0=0, L1=1
+  std::vector<size_t> cand_errs = {1, 2, 5};
+  const double cost1 = decoder.cost_from_errors(best_errs);
+  const double cost2 = decoder.cost_from_errors(cand_errs);
+
+  std::vector<uint32_t> obs_dis_dets;
+  bool any_obs_dis = false;
+  bool had_invalid = false;
+  bool changed = decoder.recombine_error_sets(best_errs, cand_errs, nullptr, &obs_dis_dets,
+                                              &any_obs_dis, &had_invalid);
+  EXPECT_TRUE(changed);
+  EXPECT_TRUE(any_obs_dis);
+  EXPECT_FALSE(had_invalid);
+  EXPECT_EQ(best_errs, (std::vector<size_t>{0, 5}));
+  EXPECT_LT(decoder.cost_from_errors(best_errs), std::min(cost1, cost2));
+  EXPECT_EQ(decoder.observables_from_errors(best_errs), (std::vector<uint8_t>{1, 1}));
+  EXPECT_FALSE(obs_dis_dets.empty());
+}
+
 }  // namespace bp

@@ -17,11 +17,17 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <memory>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <nlohmann/json.hpp>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "bp/multi_pass_bp_decoder.h"
@@ -246,6 +252,186 @@ struct Args {
     }
   }
 };
+
+namespace {
+
+struct MonoVarLookup {
+  std::map<std::vector<uint32_t>, size_t> dets_to_var;
+  std::vector<std::vector<uint32_t>> var_dets;
+  std::vector<std::vector<int>> var_obs;
+};
+
+MonoVarLookup build_mono_var_lookup(const TesseractBpDecoder& mono_dec) {
+  MonoVarLookup lut;
+  const auto& g = mono_dec.graph();
+  lut.var_dets.resize(g.num_vars);
+  lut.var_obs.resize(g.num_vars);
+  for (size_t v = 0; v < g.num_vars; ++v) {
+    auto& vd = lut.var_dets[v];
+    vd.reserve(g.var_edge_offsets[v + 1] - g.var_edge_offsets[v]);
+    for (size_t e = g.var_edge_offsets[v]; e < g.var_edge_offsets[v + 1]; ++e) {
+      vd.push_back(static_cast<uint32_t>(g.var_edges[e]));
+    }
+    std::sort(vd.begin(), vd.end());
+    lut.dets_to_var.emplace(vd, v);
+
+    auto vo = mono_dec.variable_observables(v);
+    std::sort(vo.begin(), vo.end());
+    lut.var_obs[v] = std::move(vo);
+  }
+  return lut;
+}
+
+std::vector<int> xor_sorted_ints(const std::vector<int>& a, const std::vector<int>& b) {
+  std::vector<int> out;
+  out.reserve(a.size() + b.size());
+  size_t i = 0, j = 0;
+  while (i < a.size() && j < b.size()) {
+    if (a[i] < b[j]) {
+      out.push_back(a[i++]);
+    } else if (b[j] < a[i]) {
+      out.push_back(b[j++]);
+    } else {
+      ++i;
+      ++j;
+    }
+  }
+  while (i < a.size()) out.push_back(a[i++]);
+  while (j < b.size()) out.push_back(b[j++]);
+  return out;
+}
+
+// Lifts a shattered multi-pass error list into the unsplit monolithic Tanner graph,
+// greedily pairing complementary X/Z halves into cheaper coupled Y-error variables when
+// syndrome and observables match, and strictly verifying both syndrome and observables.
+bool map_global_errs_to_mono_vars(const TesseractBpDecoder& mono_dec, const MonoVarLookup& lut,
+                                  const std::vector<GlobalPredictedError>& errs,
+                                  const std::vector<uint64_t>& shot_hits,
+                                  const std::vector<uint8_t>& expected_obs,
+                                  std::vector<size_t>& out_vars) {
+  out_vars.clear();
+  const auto& g = mono_dec.graph();
+  const size_t n = errs.size();
+
+  std::vector<size_t> single_var(n, SIZE_MAX);
+  std::unordered_map<uint32_t, std::vector<size_t>> det_to_e;
+  det_to_e.reserve(n * 3);
+  for (size_t i = 0; i < n; ++i) {
+    if (errs[i].detectors.empty()) continue;
+    auto it = lut.dets_to_var.find(errs[i].detectors);
+    if (it != lut.dets_to_var.end()) {
+      single_var[i] = it->second;
+    }
+    det_to_e[errs[i].detectors[0]].push_back(i);
+  }
+
+  struct MergeCand {
+    double gain;
+    size_t i;
+    size_t j;
+    size_t y_var;
+  };
+  std::vector<MergeCand> cands;
+  std::vector<uint32_t> rem;
+  for (size_t i = 0; i < n; ++i) {
+    const auto& di = errs[i].detectors;
+    if (di.empty()) continue;
+    const uint32_t d0 = di[0];
+    if (d0 >= g.num_checks) return false;
+    for (size_t ce = g.check_edge_offsets[d0]; ce < g.check_edge_offsets[d0 + 1]; ++ce) {
+      const size_t y = g.check_edges[ce];
+      const auto& yd = lut.var_dets[y];
+      if (yd.size() <= di.size()) continue;
+      // Check if di is a strict subset of yd and extract rem = yd \ di.
+      rem.clear();
+      size_t p = 0, q = 0;
+      bool is_subset = true;
+      while (p < di.size() && q < yd.size()) {
+        if (yd[q] < di[p]) {
+          rem.push_back(yd[q++]);
+        } else if (yd[q] == di[p]) {
+          ++p;
+          ++q;
+        } else {
+          is_subset = false;
+          break;
+        }
+      }
+      if (!is_subset || p != di.size()) continue;
+      while (q < yd.size()) rem.push_back(yd[q++]);
+      if (rem.empty()) continue;
+
+      auto dit = det_to_e.find(rem[0]);
+      if (dit == det_to_e.end()) continue;
+      for (size_t j : dit->second) {
+        if (j <= i) continue;
+        if (errs[j].detectors != rem) continue;
+        if (xor_sorted_ints(errs[i].observables, errs[j].observables) != lut.var_obs[y]) continue;
+        double gain = (single_var[i] == SIZE_MAX || single_var[j] == SIZE_MAX)
+                          ? 1e9
+                          : (static_cast<double>(g.priors[single_var[i]]) +
+                             static_cast<double>(g.priors[single_var[j]]) -
+                             static_cast<double>(g.priors[y]));
+        if (gain > 0.0) {
+          cands.push_back({gain, i, j, y});
+        }
+      }
+    }
+  }
+
+  std::sort(cands.begin(), cands.end(),
+            [](const MergeCand& a, const MergeCand& b) { return a.gain > b.gain; });
+  std::vector<uint8_t> used(n, 0);
+  out_vars.reserve(n);
+  for (const auto& c : cands) {
+    if (used[c.i] || used[c.j]) continue;
+    used[c.i] = 1;
+    used[c.j] = 1;
+    out_vars.push_back(c.y_var);
+  }
+  for (size_t i = 0; i < n; ++i) {
+    if (used[i] || errs[i].detectors.empty()) continue;
+    if (single_var[i] == SIZE_MAX) return false;
+    out_vars.push_back(single_var[i]);
+  }
+
+  std::sort(out_vars.begin(), out_vars.end());
+  size_t vw = 0;
+  for (size_t r = 0; r < out_vars.size();) {
+    size_t r2 = r + 1;
+    while (r2 < out_vars.size() && out_vars[r2] == out_vars[r]) ++r2;
+    if ((r2 - r) & 1) out_vars[vw++] = out_vars[r];
+    r = r2;
+  }
+  out_vars.resize(vw);
+
+  // Verify exact syndrome parity against shot_hits.
+  std::vector<uint32_t> syn_dets;
+  syn_dets.reserve(out_vars.size() * 4);
+  for (size_t v : out_vars) {
+    for (uint32_t d : lut.var_dets[v]) syn_dets.push_back(d);
+  }
+  std::sort(syn_dets.begin(), syn_dets.end());
+  size_t sw = 0;
+  for (size_t r = 0; r < syn_dets.size();) {
+    size_t r2 = r + 1;
+    while (r2 < syn_dets.size() && syn_dets[r2] == syn_dets[r]) ++r2;
+    if ((r2 - r) & 1) syn_dets[sw++] = syn_dets[r];
+    r = r2;
+  }
+  syn_dets.resize(sw);
+
+  std::vector<uint32_t> sorted_hits;
+  sorted_hits.reserve(shot_hits.size());
+  for (uint64_t h : shot_hits) sorted_hits.push_back(static_cast<uint32_t>(h));
+  std::sort(sorted_hits.begin(), sorted_hits.end());
+  if (syn_dets != sorted_hits) return false;
+
+  if (mono_dec.observables_from_errors(out_vars) != expected_obs) return false;
+  return true;
+}
+
+}  // namespace
 
 int main(int argc, char* argv[]) {
   std::cout.precision(16);
@@ -558,8 +744,28 @@ int main(int argc, char* argv[]) {
   std::vector<std::vector<std::vector<uint8_t>>> all_predictions(num_batches);
   std::vector<std::vector<uint8_t>> all_low_conf(num_batches);
   std::vector<std::vector<double>> all_pred_costs(num_batches);
+  std::vector<std::vector<MultiPassShotState>> all_shot_states(num_batches);
   std::vector<double> batch_time_seconds(num_batches);
   const bool deferred_bposd_plus = (args.multipass && args.bposd_plus);
+  // Hardware cache bound for dense unsplit-DEM RREF bitmatrix (~4 MB per worker).
+  // Smaller DEMs use direct monolithic Stage 2 and global monolithic A* Stage 3.
+  const size_t raw_num_dets = dem.count_detectors();
+  const size_t det_words = (raw_num_dets + 63) / 64;
+  const size_t mono_rref_bytes = raw_num_dets * det_words * sizeof(uint64_t);
+  constexpr size_t kMaxMonoRrefBytes = 4ULL * 1024 * 1024;
+  const bool allow_mono = (mono_rref_bytes <= kMaxMonoRrefBytes);
+  // Large DEMs with cluster-decomposed local OSD enabled avoid dense M x M RREF,
+  // so Stage 2/3 can run coupled monolithic BP-OSD with exact cycle recombination.
+  const bool use_large_cluster_mono =
+      !allow_mono && params.osd_early_exit && params.osd_col_truncation && raw_num_dets > 1024;
+  const bool collect_shot_states = deferred_bposd_plus && use_large_cluster_mono;
+
+  BpDecodeProfile dagg;
+  OsdProfile osd_agg;
+  size_t stage1_bp_converged_shots = 0;
+  size_t primary_bp_converged_shots = 0;
+  size_t stage1_osd_shots = 0;
+  bool stage1_profiles_merged = false;
 
   parallel_for_shots_in_order(
       num_batches, args.num_threads,
@@ -606,7 +812,8 @@ int main(int argc, char* argv[]) {
           all_predictions[batch_idx] = mp_decoders[thread_idx]->decode_batch(
               batch_syndromes,
               args.bposd_plus ? &all_low_conf[batch_idx] : nullptr,
-              args.bposd_plus ? &all_pred_costs[batch_idx] : nullptr);
+              args.bposd_plus ? &all_pred_costs[batch_idx] : nullptr,
+              collect_shot_states ? &all_shot_states[batch_idx] : nullptr);
         } else {
           all_predictions[batch_idx] = decoders[thread_idx]->decode_batch(
               batch_syndromes, pps[thread_idx], /*custom_priors_per_shot=*/nullptr,
@@ -649,6 +856,16 @@ int main(int argc, char* argv[]) {
         total_time_seconds = total_time_seconds + batch_time_seconds[batch_idx];
         stage1_time_seconds += batch_time_seconds[batch_idx];
         if (deferred_bposd_plus) {
+          if (collect_shot_states && batch_idx < all_shot_states.size()) {
+            const auto& lc_vec = all_low_conf[batch_idx];
+            auto& st_vec = all_shot_states[batch_idx];
+            for (size_t b = 0; b < st_vec.size(); ++b) {
+              const uint8_t lc = (b < lc_vec.size()) ? lc_vec[b] : 0;
+              if (lc != 1) {
+                st_vec[b] = MultiPassShotState{};
+              }
+            }
+          }
           return true;
         }
         size_t shot_start = batch_idx * batch_size;
@@ -680,14 +897,6 @@ int main(int argc, char* argv[]) {
       });
 
   if (deferred_bposd_plus) {
-    // Hardware cache bound for dense unsplit-DEM RREF bitmatrix (~4 MB per worker).
-    // Larger DEMs stay in two-pass mode to avoid memory exhaustion.
-    const size_t raw_num_dets = dem.count_detectors();
-    const size_t det_words = (raw_num_dets + 63) / 64;
-    const size_t mono_rref_bytes = raw_num_dets * det_words * sizeof(uint64_t);
-    constexpr size_t kMaxMonoRrefBytes = 4ULL * 1024 * 1024;
-    const bool allow_mono = (mono_rref_bytes <= kMaxMonoRrefBytes);
-
     struct SuspectRef {
       size_t batch_idx;
       size_t b;
@@ -721,8 +930,46 @@ int main(int argc, char* argv[]) {
       double stage2_cost;
       double stage1_cost;
       bool dis12;
+      std::vector<size_t> stage2_errs;
     };
     std::vector<Stage3Ref> stage3_refs;
+
+    // Pre-aggregate Stage-1 profiles and release extra Stage-1 decoders on large DEMs
+    // before allocating Stage-2/3 decoders to keep peak RSS bounded.
+    const MultiPassBpDecoder* mp_ref_decoder = nullptr;
+    size_t mp_ref_idx = SIZE_MAX;
+    if (!allow_mono && !suspect_refs.empty()) {
+      for (size_t t = 0; t < mp_decoders.size(); ++t) {
+        if (!mp_decoders[t]) continue;
+        dagg.merge(mp_decoders[t]->profile());
+        osd_agg.merge(mp_decoders[t]->osd_profile());
+        stage1_bp_converged_shots += mp_decoders[t]->stage1_bp_converged_shots();
+        primary_bp_converged_shots += mp_decoders[t]->primary_bp_converged_shots();
+        stage1_osd_shots += mp_decoders[t]->stage1_osd_shots();
+        if (mp_ref_idx == SIZE_MAX) {
+          mp_ref_idx = t;
+          mp_ref_decoder = mp_decoders[t].get();
+        } else {
+          mp_decoders[t].reset();
+        }
+      }
+      stage1_profiles_merged = true;
+#ifdef __GLIBC__
+      malloc_trim(0);
+#endif
+    } else {
+      for (const auto& d : mp_decoders) {
+        if (d) {
+          mp_ref_decoder = d.get();
+          break;
+        }
+      }
+    }
+
+    std::unique_ptr<MonoVarLookup> mono_var_lut;
+    std::unique_ptr<TesseractBpDecoder> mono_ref_decoder;
+    size_t mono_stage_threads = args.num_threads;
+    bool used_s2_full_mono = false;
 
     if (!suspect_refs.empty()) {
       const size_t s2_batch_size = std::clamp<size_t>(
@@ -776,7 +1023,7 @@ int main(int argc, char* argv[]) {
                           ? all_pred_costs[ref.batch_idx][ref.b]
                           : 1e9;
                   per_s2_stage3[s2_idx].push_back(
-                      {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, m_cost, s1_cost, dis12});
+                      {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, m_cost, s1_cost, dis12, {}});
                 }
               }
               auto t1 = std::chrono::high_resolution_clock::now();
@@ -791,6 +1038,92 @@ int main(int argc, char* argv[]) {
               }
               return true;
             });
+      } else if (use_large_cluster_mono) {
+        used_s2_full_mono = true;
+        BPParams s2_params = params;
+        s2_params.random_schedule = true;
+        s2_params.random_seed = params.random_seed ^ 0x5555555555555555ULL;
+        s2_params.max_iter = std::max<size_t>(params.max_iter, 30);
+        s2_params.normalization_factor = 0.75f;
+        s2_params.osd_order = std::max(params.osd_order, 24);
+        s2_params.osd_weight = std::max(params.osd_weight, 2);
+        s2_params.osd_relay_legs = false;
+
+        // Build worker 0 once to measure exact sparse graph memory and cap worker count
+        // within a bounded RAM budget (cluster-decomposed OSD needs no M x M RREF matrix).
+        auto worker0 = std::make_unique<TesseractBpDecoder>(dem, s2_params);
+        const auto& mg0 = worker0->graph();
+        const size_t est_worker_bytes =
+            mg0.num_edges * 96ULL + mg0.num_vars * 320ULL + mg0.num_checks * 64ULL;
+        constexpr size_t kMonoStageRamBudget = 6ULL * 1024 * 1024 * 1024;
+        mono_stage_threads = std::clamp<size_t>(
+            kMonoStageRamBudget / std::max<size_t>(1, est_worker_bytes), 1, args.num_threads);
+        mono_var_lut = std::make_unique<MonoVarLookup>(build_mono_var_lookup(*worker0));
+
+        const size_t m_batch_size = std::clamp<size_t>(
+            (suspect_refs.size() + mono_stage_threads - 1) / mono_stage_threads, 16, 128);
+        const size_t num_m_batches = (suspect_refs.size() + m_batch_size - 1) / m_batch_size;
+        const size_t active_s2_threads = std::min(mono_stage_threads, std::max<size_t>(1, num_m_batches));
+        std::vector<std::vector<Stage3Ref>> per_m_stage3(num_m_batches);
+        std::vector<double> m_time_seconds(num_m_batches, 0.0);
+
+        std::vector<std::unique_ptr<TesseractBpDecoder>> s2_mono_decoders(active_s2_threads);
+        std::vector<std::shared_ptr<OsdPostProcessor>> s2_mono_pps(active_s2_threads);
+        s2_mono_decoders[0] = std::move(worker0);
+        s2_mono_pps[0] = s2_mono_decoders[0]->create_post_processor();
+
+        parallel_for_shots_in_order(
+            num_m_batches, active_s2_threads,
+            [&](size_t thread_idx, size_t s2_idx) {
+              size_t k_start = s2_idx * m_batch_size;
+              size_t k_end = std::min(k_start + m_batch_size, suspect_refs.size());
+              std::vector<std::vector<uint64_t>> s2_syndromes;
+              s2_syndromes.reserve(k_end - k_start);
+              for (size_t k = k_start; k < k_end; ++k) {
+                const size_t s = suspect_refs[k].shot_idx;
+                s2_syndromes.emplace_back(shots[s].hits.begin(), shots[s].hits.end());
+              }
+              if (!s2_mono_decoders[thread_idx]) {
+                s2_mono_decoders[thread_idx] = std::make_unique<TesseractBpDecoder>(dem, s2_params);
+                s2_mono_pps[thread_idx] = s2_mono_decoders[thread_idx]->create_post_processor();
+              }
+              auto t0 = std::chrono::high_resolution_clock::now();
+              std::vector<std::vector<size_t>> s2_errs;
+              std::vector<uint8_t> s2_lc;
+              auto s2_preds = s2_mono_decoders[thread_idx]->decode_batch(
+                  s2_syndromes, s2_mono_pps[thread_idx], nullptr, &s2_errs, nullptr, &s2_lc);
+              for (size_t loc = 0; loc < k_end - k_start; ++loc) {
+                const auto& ref = suspect_refs[k_start + loc];
+                const auto& stage1_obs = all_predictions[ref.batch_idx][ref.b];
+                const auto& stage2_obs = s2_preds[loc];
+                const uint8_t m_lc = (loc < s2_lc.size()) ? s2_lc[loc] : 0;
+                const bool dis12 = (stage1_obs != stage2_obs);
+                if (dis12 || (ref.lc == 1 && m_lc == 1)) {
+                  const double m_cost =
+                      s2_mono_decoders[thread_idx]->cost_from_errors(s2_errs[loc]);
+                  const double s1_cost =
+                      (ref.b < all_pred_costs[ref.batch_idx].size())
+                          ? all_pred_costs[ref.batch_idx][ref.b]
+                          : 1e9;
+                  per_m_stage3[s2_idx].push_back({ref.batch_idx, ref.b, ref.shot_idx, stage2_obs,
+                                                  m_cost, s1_cost, dis12,
+                                                  std::move(s2_errs[loc])});
+                }
+              }
+              auto t1 = std::chrono::high_resolution_clock::now();
+              m_time_seconds[s2_idx] =
+                  std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
+            },
+            [&](size_t s2_idx) {
+              total_time_seconds = total_time_seconds + m_time_seconds[s2_idx];
+              stage2_time_seconds += m_time_seconds[s2_idx];
+              for (auto& item : per_m_stage3[s2_idx]) {
+                stage3_refs.push_back(std::move(item));
+              }
+              return true;
+            });
+        // Keep one reference decoder for Stage-3 cycle recombination; release all other workers.
+        mono_ref_decoder = std::move(s2_mono_decoders[0]);
       } else {
         std::vector<std::unique_ptr<MultiPassBpDecoder>> s2_mp_decoders(args.num_threads);
         parallel_for_shots_in_order(
@@ -833,7 +1166,8 @@ int main(int argc, char* argv[]) {
                           ? all_pred_costs[ref.batch_idx][ref.b]
                           : 1e9;
                   per_s2_stage3[s2_idx].push_back(
-                      {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, s2_cost, s1_cost, dis12});
+                      {ref.batch_idx, ref.b, ref.shot_idx, stage2_obs, s2_cost, s1_cost, dis12,
+                       {}});
                 }
               }
               auto t1 = std::chrono::high_resolution_clock::now();
@@ -912,6 +1246,194 @@ int main(int argc, char* argv[]) {
             mp_astar_refs.push_back(std::move(stage3_refs[idx]));
           }
         }
+      } else if (used_s2_full_mono && mono_ref_decoder && mono_var_lut) {
+        const size_t num_s3 = stage3_refs.size();
+        // Keep a 16-shot batch floor so 16-lane AVX2 SIMD BP runs at full lane utilization.
+        const size_t s3_batch_size =
+            std::clamp<size_t>((num_s3 + mono_stage_threads - 1) / mono_stage_threads, 16, 64);
+        const size_t num_s3_batches = (num_s3 + s3_batch_size - 1) / s3_batch_size;
+        const size_t s3_threads = std::min(mono_stage_threads, std::max<size_t>(1, num_s3_batches));
+
+        struct MonoSeedSpec {
+          uint64_t seed_xor;
+          size_t max_iter;
+          int osd_order;
+          float norm_factor;
+        };
+        const MonoSeedSpec seed_specs[2] = {
+            {0xAAAAAAAAAAAAAAAAULL, std::max<size_t>(params.max_iter, 35),
+             std::max(params.osd_order, 30), 0.75f},
+            {0x3333333333333333ULL, std::max<size_t>(params.max_iter, 40),
+             std::max(params.osd_order, 30), 0.875f},
+        };
+        constexpr size_t kNumMonoSeeds = 2;
+        std::vector<std::vector<std::vector<size_t>>> s3_mono_cands(
+            kNumMonoSeeds, std::vector<std::vector<size_t>>(num_s3));
+
+        for (size_t si = 0; si < kNumMonoSeeds; ++si) {
+          BPParams s3_params = params;
+          s3_params.random_schedule = true;
+          s3_params.random_seed = params.random_seed ^ seed_specs[si].seed_xor;
+          s3_params.max_iter = seed_specs[si].max_iter;
+          s3_params.normalization_factor = seed_specs[si].norm_factor;
+          s3_params.osd_order = seed_specs[si].osd_order;
+          s3_params.osd_weight = std::max(params.osd_weight, 2);
+          s3_params.osd_relay_legs = true;
+
+          std::vector<std::unique_ptr<TesseractBpDecoder>> s3_decoders(s3_threads);
+          std::vector<std::shared_ptr<OsdPostProcessor>> s3_pps(s3_threads);
+          std::vector<double> s3_seed_time(num_s3_batches, 0.0);
+
+          parallel_for_shots_in_order(
+              num_s3_batches, s3_threads,
+              [&](size_t thread_idx, size_t b_idx) {
+                size_t k_start = b_idx * s3_batch_size;
+                size_t k_end = std::min(k_start + s3_batch_size, num_s3);
+                std::vector<std::vector<uint64_t>> batch_syn;
+                batch_syn.reserve(k_end - k_start);
+                for (size_t k = k_start; k < k_end; ++k) {
+                  const size_t s = stage3_refs[k].shot_idx;
+                  batch_syn.emplace_back(shots[s].hits.begin(), shots[s].hits.end());
+                }
+                if (!s3_decoders[thread_idx]) {
+                  s3_decoders[thread_idx] = std::make_unique<TesseractBpDecoder>(dem, s3_params);
+                  s3_pps[thread_idx] = s3_decoders[thread_idx]->create_post_processor();
+                }
+                auto t0 = std::chrono::high_resolution_clock::now();
+                std::vector<std::vector<size_t>> batch_errs;
+                s3_decoders[thread_idx]->decode_batch(batch_syn, s3_pps[thread_idx], nullptr,
+                                                      &batch_errs);
+                for (size_t loc = 0; loc < k_end - k_start; ++loc) {
+                  s3_mono_cands[si][k_start + loc] = std::move(batch_errs[loc]);
+                }
+                auto t1 = std::chrono::high_resolution_clock::now();
+                s3_seed_time[b_idx] =
+                    std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
+              },
+              [&](size_t b_idx) {
+                total_time_seconds = total_time_seconds + s3_seed_time[b_idx];
+                stage3_time_seconds += s3_seed_time[b_idx];
+                return true;
+              });
+        }
+
+        // Add one fast hard-reweighted Multi-Pass candidate lifted into the monolithic graph
+        // for cross-architecture diversity during exact cycle-component recombination.
+        std::vector<std::vector<GlobalPredictedError>> s3_mp_hard_errs(num_s3);
+        std::vector<std::vector<uint8_t>> s3_mp_hard_obs(num_s3);
+        {
+          const size_t mp_bs =
+              std::clamp<size_t>((num_s3 + args.num_threads - 1) / args.num_threads, 16, 64);
+          const size_t num_mp_batches = (num_s3 + mp_bs - 1) / mp_bs;
+          const size_t mp_threads = std::min(args.num_threads, std::max<size_t>(1, num_mp_batches));
+          std::vector<std::unique_ptr<MultiPassBpDecoder>> s3_mph_dec(mp_threads);
+          std::vector<double> s3_mph_time(num_mp_batches, 0.0);
+
+          BPParams mph_params = params;
+          mph_params.random_schedule = true;
+          mph_params.random_seed = params.random_seed ^ 0x7777777777777777ULL;
+          mph_params.max_iter = std::max<size_t>(params.max_iter, 40);
+          mph_params.normalization_factor = 0.75f;
+          mph_params.osd_order = std::max(params.osd_order, 30);
+          mph_params.osd_weight = std::max(params.osd_weight, 2);
+          mph_params.bp_reweight_mode = BpReweightMode::kHard;
+          mph_params.use_soft_reweighting = false;
+          mph_params.osd_relay_legs = true;
+          MultiPassBpConfig mph_cfg{mph_params, args.num_passes, {}, /*use_soft_reweighting=*/false};
+
+          parallel_for_shots_in_order(
+              num_mp_batches, mp_threads,
+              [&](size_t thread_idx, size_t b_idx) {
+                size_t k_start = b_idx * mp_bs;
+                size_t k_end = std::min(k_start + mp_bs, num_s3);
+                std::vector<std::vector<uint64_t>> batch_syn;
+                batch_syn.reserve(k_end - k_start);
+                for (size_t k = k_start; k < k_end; ++k) {
+                  const size_t s = stage3_refs[k].shot_idx;
+                  batch_syn.emplace_back(shots[s].hits.begin(), shots[s].hits.end());
+                }
+                if (!s3_mph_dec[thread_idx]) {
+                  s3_mph_dec[thread_idx] = std::make_unique<MultiPassBpDecoder>(dem, mph_cfg);
+                }
+                auto t0 = std::chrono::high_resolution_clock::now();
+                std::vector<MultiPassShotState> mph_states;
+                auto mph_preds = s3_mph_dec[thread_idx]->decode_batch(batch_syn, nullptr, nullptr,
+                                                                      &mph_states);
+                for (size_t loc = 0; loc < k_end - k_start; ++loc) {
+                  s3_mp_hard_obs[k_start + loc] = std::move(mph_preds[loc]);
+                  s3_mp_hard_errs[k_start + loc] =
+                      s3_mph_dec[thread_idx]->extract_global_errors(mph_states[loc].comp_var_ids);
+                }
+                auto t1 = std::chrono::high_resolution_clock::now();
+                s3_mph_time[b_idx] =
+                    std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1e6;
+              },
+              [&](size_t b_idx) {
+                total_time_seconds = total_time_seconds + s3_mph_time[b_idx];
+                stage3_time_seconds += s3_mph_time[b_idx];
+                return true;
+              });
+        }
+
+        // Exact monolithic cycle-component recombination across Stage 1, Stage 2, and Stage 3.
+        auto t_recomb_start = std::chrono::high_resolution_clock::now();
+        for (size_t k = 0; k < num_s3; ++k) {
+          const auto& ref = stage3_refs[k];
+          const auto& s1_obs = all_predictions[ref.batch_idx][ref.b];
+          const std::vector<uint64_t> shot_hits_u64(shots[ref.shot_idx].hits.begin(),
+                                                    shots[ref.shot_idx].hits.end());
+
+          std::vector<size_t> best_errs;
+          bool have_best = false;
+          if (mp_ref_decoder && ref.batch_idx < all_shot_states.size() &&
+              ref.b < all_shot_states[ref.batch_idx].size()) {
+            const auto& st1 = all_shot_states[ref.batch_idx][ref.b];
+            auto s1_gerrs = mp_ref_decoder->extract_global_errors(st1.comp_var_ids);
+            std::vector<size_t> s1_mono_vars;
+            if (map_global_errs_to_mono_vars(*mono_ref_decoder, *mono_var_lut, s1_gerrs,
+                                             shot_hits_u64, s1_obs, s1_mono_vars)) {
+              best_errs = std::move(s1_mono_vars);
+              have_best = true;
+            }
+          }
+
+          auto absorb_candidate = [&](const std::vector<size_t>& cand) {
+            if (cand.empty() && !shot_hits_u64.empty()) return;
+            if (!have_best) {
+              best_errs = cand;
+              have_best = true;
+              return;
+            }
+            mono_ref_decoder->recombine_error_sets(best_errs, cand, nullptr);
+          };
+
+          absorb_candidate(ref.stage2_errs);
+          for (size_t si = 0; si < kNumMonoSeeds; ++si) {
+            absorb_candidate(s3_mono_cands[si][k]);
+          }
+          {
+            std::vector<size_t> mph_mono_vars;
+            if (map_global_errs_to_mono_vars(*mono_ref_decoder, *mono_var_lut, s3_mp_hard_errs[k],
+                                             shot_hits_u64, s3_mp_hard_obs[k], mph_mono_vars)) {
+              absorb_candidate(mph_mono_vars);
+            }
+          }
+
+          if (have_best) {
+            std::vector<uint8_t> best_obs = mono_ref_decoder->observables_from_errors(best_errs);
+            if (best_obs != all_predictions[ref.batch_idx][ref.b]) {
+              num_fallback_substituted++;
+              all_predictions[ref.batch_idx][ref.b] = std::move(best_obs);
+            }
+          }
+        }
+        auto t_recomb_end = std::chrono::high_resolution_clock::now();
+        double recomb_secs =
+            std::chrono::duration_cast<std::chrono::microseconds>(t_recomb_end - t_recomb_start)
+                .count() /
+            1e6;
+        total_time_seconds = total_time_seconds + recomb_secs;
+        stage3_time_seconds += recomb_secs;
       } else {
         mp_astar_refs = std::move(stage3_refs);
       }
@@ -1120,36 +1642,33 @@ int main(int argc, char* argv[]) {
     decoder_name += "+bposd-plus";
   }
 
-  BpDecodeProfile dagg;
-  OsdProfile osd_agg;
-  size_t stage1_bp_converged_shots = 0;
-  size_t primary_bp_converged_shots = 0;
-  size_t stage1_osd_shots = 0;
-  if (args.multipass) {
-    for (const auto& d : mp_decoders) {
-      if (d) {
-        dagg.merge(d->profile());
-        osd_agg.merge(d->osd_profile());
-        stage1_bp_converged_shots += d->stage1_bp_converged_shots();
-        primary_bp_converged_shots += d->primary_bp_converged_shots();
-        stage1_osd_shots += d->stage1_osd_shots();
+  if (!stage1_profiles_merged) {
+    if (args.multipass) {
+      for (const auto& d : mp_decoders) {
+        if (d) {
+          dagg.merge(d->profile());
+          osd_agg.merge(d->osd_profile());
+          stage1_bp_converged_shots += d->stage1_bp_converged_shots();
+          primary_bp_converged_shots += d->primary_bp_converged_shots();
+          stage1_osd_shots += d->stage1_osd_shots();
+        }
       }
-    }
-  } else {
-    for (const auto& d : decoders) {
-      if (d) {
-        dagg.merge(d->profile());
+    } else {
+      for (const auto& d : decoders) {
+        if (d) {
+          dagg.merge(d->profile());
+        }
       }
-    }
-    for (const auto& pp : pps) {
-      if (pp) {
-        osd_agg.merge(pp->profile());
+      for (const auto& pp : pps) {
+        if (pp) {
+          osd_agg.merge(pp->profile());
+        }
       }
+      stage1_bp_converged_shots = dagg.num_converged;
+      primary_bp_converged_shots = dagg.num_primary_bp_converged;
+      stage1_osd_shots =
+          (dagg.num_shots >= dagg.num_converged) ? (dagg.num_shots - dagg.num_converged) : 0;
     }
-    stage1_bp_converged_shots = dagg.num_converged;
-    primary_bp_converged_shots = dagg.num_primary_bp_converged;
-    stage1_osd_shots =
-        (dagg.num_shots >= dagg.num_converged) ? (dagg.num_shots - dagg.num_converged) : 0;
   }
 
   std::string reweight_str = "soft";
@@ -1312,22 +1831,11 @@ int main(int argc, char* argv[]) {
       std::cout << std::defaultfloat;
     }
 
-    OsdProfile agg;
-    if (args.multipass) {
-      for (const auto& d : mp_decoders) {
-        if (d) agg.merge(d->osd_profile());
-      }
-    } else {
-      for (const auto& pp : pps) {
-        if (pp) agg.merge(pp->profile());
-      }
-    }
-
-    if (agg.num_calls == 0) {
+    if (osd_agg.num_calls == 0) {
       std::cout << "\n[profile] No OSD post-processor was used "
                    "(pass --osd-order >= 0 to enable OSD).\n";
     } else {
-      agg.report(stdout);
+      osd_agg.report(stdout);
     }
   }
 

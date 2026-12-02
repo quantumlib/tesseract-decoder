@@ -108,6 +108,17 @@ class OsdPostProcessor {
   OsdProfile profile_;
 
   std::vector<double> base_var_cost_;
+
+  // Reusable O(1)-reset generation-stamped scratch buffers for local cluster OSD.
+  std::vector<uint32_t> det_local_stamp_;
+  std::vector<uint32_t> det_comp_stamp_;
+  std::vector<int32_t> global_to_local_det_;
+  std::vector<uint32_t> var_seen_stamp_;
+  std::vector<uint32_t> var_int_stamp_;
+  std::vector<uint32_t> var_bfs_stamp_;
+  uint32_t scratch_gen_ = 1;
+
+  uint32_t next_scratch_gen();
 };
 
 }  // namespace bp

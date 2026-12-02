@@ -42,11 +42,31 @@ OsdPostProcessor::OsdPostProcessor(const TannerGraph& graph, size_t osd_order,
       osd_col_truncation_(osd_col_truncation),
       osd_partial_sort_(osd_partial_sort) {
   const size_t num_errors = graph_.num_vars;
+  const size_t num_detectors = graph_.num_checks;
   base_var_cost_.assign(num_errors, 1.0);
   for (size_t v = 0; v < num_errors; ++v) {
     double c = std::abs(llr_int_to_double(graph_.priors[v]));
     base_var_cost_[v] = (c > 0.0) ? c : 1e-3;
   }
+  det_local_stamp_.assign(num_detectors, 0);
+  det_comp_stamp_.assign(num_detectors, 0);
+  global_to_local_det_.assign(num_detectors, -1);
+  var_seen_stamp_.assign(num_errors, 0);
+  var_int_stamp_.assign(num_errors, 0);
+  var_bfs_stamp_.assign(num_errors, 0);
+  scratch_gen_ = 1;
+}
+
+uint32_t OsdPostProcessor::next_scratch_gen() {
+  if (++scratch_gen_ == 0) {
+    std::fill(det_local_stamp_.begin(), det_local_stamp_.end(), 0);
+    std::fill(det_comp_stamp_.begin(), det_comp_stamp_.end(), 0);
+    std::fill(var_seen_stamp_.begin(), var_seen_stamp_.end(), 0);
+    std::fill(var_int_stamp_.begin(), var_int_stamp_.end(), 0);
+    std::fill(var_bfs_stamp_.begin(), var_bfs_stamp_.end(), 0);
+    scratch_gen_ = 1;
+  }
+  return scratch_gen_;
 }
 
 std::vector<uint8_t> OsdPostProcessor::process(
@@ -124,6 +144,679 @@ std::vector<uint8_t> OsdPostProcessor::process(
     }
   }
 
+  std::vector<size_t> unsat_dets;
+  for (size_t w = 0; w < det_words; ++w) {
+    uint64_t word = S_res.u64[w];
+    while (word != 0) {
+      size_t d = (w << 6) + __builtin_ctzll(word);
+      if (d < num_detectors) unsat_dets.push_back(d);
+      word &= word - 1;
+    }
+  }
+
+  if (unsat_dets.empty()) {
+    profile_.t_residual += seconds_since(t_phase);
+    if (predicted_errors != nullptr) predicted_errors->clear();
+    std::vector<uint8_t> obs_result(num_observables, 0);
+    for (size_t c = 0; c < num_errors; ++c) {
+      if (e_hard[c]) record_flipped_var(c, obs_result);
+    }
+    profile_.t_total += seconds_since(t_osd_start);
+    return obs_result;
+  }
+
+  auto cmp = [&](size_t a, size_t b) {
+    const LLR_UINT ma = static_cast<LLR_UINT>(std::abs(posteriors[a]));
+    const LLR_UINT mb = static_cast<LLR_UINT>(std::abs(posteriors[b]));
+    return (ma != mb) ? (ma < mb) : (a < b);
+  };
+  auto flip_delta = [&](size_t c) -> double { return e_hard[c] ? -var_cost(c) : var_cost(c); };
+
+  const size_t eff_order =
+      (osd_weight_ >= 2 && osd_order_ >= 30) ? (osd_order_ * 2) : osd_order_;
+  const size_t max_wide_order = std::max<size_t>(eff_order, 120);
+
+  // Cluster-decomposed local residual OSD: on large Tanner graphs (row width > 2 cache lines),
+  // solve disconnected residual neighborhoods in compact O(|D_k|^2) bitmatrices so already-
+  // converged regions neither slow down Gauss-Jordan RREF nor starve hard clusters of OSD-CS
+  // free columns.
+  size_t local_corr_total = 0;
+  if (osd_early_exit_ && osd_col_truncation_ && num_detectors > 1024) {
+    const size_t max_local_dets = std::max<size_t>(256, num_detectors / 2);
+    std::vector<size_t> remaining_unsat = unsat_dets;
+
+    struct LocalFreeCandidate {
+      size_t local_idx;
+      std::vector<size_t> piv_rows;
+    };
+    struct LocalImprovingMove {
+      double weight;
+      uint32_t count;
+      size_t f_idx[4];
+    };
+
+    auto solve_single_cluster = [&](const std::vector<size_t>& D_k,
+                                    std::vector<size_t>& V_k,
+                                    int expand_round,
+                                    size_t comp_unsat_count) -> bool {
+      const size_t m_k = D_k.size();
+      const size_t n_k = V_k.size();
+      if (m_k == 0 || n_k == 0) return false;
+
+      const auto t_sort0 = ProfileClock::now();
+      std::sort(V_k.begin(), V_k.end(), cmp);
+      profile_.t_sort += seconds_since(t_sort0);
+
+      const auto t_mat0 = ProfileClock::now();
+      const size_t det_words_k = (m_k + 63) / 64;
+      const size_t det_bits_k = det_words_k * 64;
+      for (size_t r = 0; r < m_k; ++r) {
+        global_to_local_det_[D_k[r]] = static_cast<int32_t>(r);
+      }
+      stim::simd_bits<64> S_k(det_bits_k);
+      stim::simd_bits<64> unpiv_k(det_bits_k);
+      for (size_t r = 0; r < m_k; ++r) {
+        unpiv_k[r] = true;
+        if (S_res[D_k[r]]) S_k[r] = true;
+      }
+      profile_.t_matrix_build += seconds_since(t_mat0);
+
+      const auto t_elim0 = ProfileClock::now();
+      size_t num_solved_k = 0;
+      size_t cols_proc_k = 0;
+      std::vector<size_t> row_to_basis_col_k;
+      row_to_basis_col_k.reserve(std::min<size_t>(m_k, 256));
+      std::vector<size_t> pivot_det_k;
+      pivot_det_k.reserve(std::min<size_t>(m_k, 256));
+      std::vector<stim::simd_bits<64>> pivot_elim_vec_k;
+      pivot_elim_vec_k.reserve(std::min<size_t>(m_k, 256));
+      std::vector<int32_t> det_to_piv_row_k(m_k, -1);
+      std::vector<uint8_t> col_elim_k(n_k, 0);
+      std::vector<LocalFreeCandidate> free_cands_k;
+      free_cands_k.reserve(max_wide_order + 32);
+      stim::simd_bits<64> v_k(det_bits_k);
+
+      auto elim_k = [&](size_t i, bool record_free) {
+        col_elim_k[i] = 1;
+        cols_proc_k++;
+        size_t c = V_k[i];
+        v_k.clear();
+        for (size_t e = graph_.var_edge_offsets[c]; e < graph_.var_edge_offsets[c + 1]; ++e) {
+          size_t ld = static_cast<size_t>(global_to_local_det_[graph_.var_edges[e]]);
+          int32_t q = det_to_piv_row_k[ld];
+          if (q >= 0) {
+            v_k ^= pivot_elim_vec_k[q];
+          } else {
+            v_k[ld] ^= true;
+          }
+        }
+        size_t ld_piv = SIZE_MAX;
+        for (size_t w = 0; w < det_words_k; ++w) {
+          uint64_t m = v_k.u64[w] & unpiv_k.u64[w];
+          if (m != 0) {
+            ld_piv = (w << 6) + __builtin_ctzll(m);
+            break;
+          }
+        }
+        if (ld_piv != SIZE_MAX) {
+          const size_t piv_idx = num_solved_k++;
+          unpiv_k[ld_piv] = false;
+          det_to_piv_row_k[ld_piv] = static_cast<int32_t>(piv_idx);
+          pivot_det_k.push_back(ld_piv);
+          row_to_basis_col_k.push_back(c);
+          v_k[ld_piv] = false;
+          if (S_k[ld_piv]) S_k ^= v_k;
+          for (size_t q = 0; q < piv_idx; ++q) {
+            if (pivot_elim_vec_k[q][ld_piv]) pivot_elim_vec_k[q] ^= v_k;
+          }
+          v_k[ld_piv] = true;
+          pivot_elim_vec_k.push_back(v_k);
+        } else if (record_free && osd_weight_ > 0) {
+          std::vector<size_t> rows;
+          for (size_t w = 0; w < det_words_k; ++w) {
+            uint64_t word = v_k.u64[w];
+            while (word != 0) {
+              size_t ld = (w << 6) + __builtin_ctzll(word);
+              rows.push_back(static_cast<size_t>(det_to_piv_row_k[ld]));
+              word &= word - 1;
+            }
+          }
+          free_cands_k.push_back({i, std::move(rows)});
+        }
+      };
+
+      size_t i_sat_k = 0;
+      for (size_t i = 0; i < n_k && num_solved_k < m_k &&
+                         !is_residual_syndrome_satisfied(S_k, unpiv_k, det_words_k);
+           ++i) {
+        elim_k(i, true);
+        i_sat_k = i + 1;
+      }
+
+      if (!is_residual_syndrome_satisfied(S_k, unpiv_k, det_words_k)) {
+        profile_.t_elimination += seconds_since(t_elim0);
+        profile_.sum_pivots_found += num_solved_k;
+        profile_.sum_cols_processed += cols_proc_k;
+        return false;
+      }
+
+      size_t active_free_cap_k = eff_order;
+      if (osd_weight_ > 0) {
+        size_t local_osd0_faults = 0;
+        double local_osd0_weight = 0.0;
+        for (size_t c : V_k) {
+          if (e_hard[c]) {
+            local_osd0_faults++;
+            local_osd0_weight += var_cost(c);
+          }
+        }
+        for (size_t r = 0; r < num_solved_k; ++r) {
+          if (S_k[pivot_det_k[r]]) {
+            size_t bc = row_to_basis_col_k[r];
+            if (e_hard[bc]) {
+              if (local_osd0_faults > 0) local_osd0_faults--;
+              local_osd0_weight -= var_cost(bc);
+            } else {
+              local_osd0_faults++;
+              local_osd0_weight += var_cost(bc);
+            }
+          }
+        }
+        if (local_osd0_faults >= 2 || local_osd0_weight >= 10.0 || comp_unsat_count >= 2) {
+          active_free_cap_k = std::max<size_t>((num_observables > 0) ? 80 : eff_order,
+                                               std::min<size_t>(eff_order * 2, 120));
+        }
+        const size_t elim_free_limit_k =
+            (active_free_cap_k > eff_order)
+                ? std::min<size_t>(active_free_cap_k * 2, max_wide_order)
+                : eff_order;
+
+        size_t last_ehard = i_sat_k;
+        for (size_t i = i_sat_k; i < n_k; ++i) {
+          if (e_hard[V_k[i]]) last_ehard = i + 1;
+        }
+        size_t extra_free_k = 0;
+        for (size_t i = i_sat_k; i < n_k; ++i) {
+          if (col_elim_k[i]) continue;
+          if (i >= last_ehard && extra_free_k >= elim_free_limit_k) break;
+          if (e_hard[V_k[i]] || extra_free_k < elim_free_limit_k) {
+            size_t prev_fc = free_cands_k.size();
+            elim_k(i, true);
+            if (free_cands_k.size() > prev_fc) extra_free_k++;
+          }
+        }
+      }
+      profile_.t_elimination += seconds_since(t_elim0);
+      profile_.sum_pivots_found += num_solved_k;
+      profile_.sum_cols_processed += cols_proc_k;
+      profile_.sum_max_osd_cols += n_k;
+
+      const auto t_sol0 = ProfileClock::now();
+      double base_hard_k = 0.0;
+      for (size_t c : V_k) {
+        if (e_hard[c]) base_hard_k += var_cost(c);
+      }
+      const size_t solved_words_k = (std::max<size_t>(1, num_solved_k) + 63) / 64;
+      const size_t solved_bits_k = solved_words_k * 64;
+      std::vector<double> basis_costs_k(solved_bits_k, 0.0);
+      for (size_t r = 0; r < num_solved_k; ++r) {
+        basis_costs_k[r] = flip_delta(row_to_basis_col_k[r]);
+      }
+
+      stim::simd_bits<64> S_solved_k(solved_bits_k);
+      double osd0_piv_cost_k = 0.0;
+      for (size_t r = 0; r < num_solved_k; ++r) {
+        if (S_k[pivot_det_k[r]]) {
+          S_solved_k[r] = true;
+          osd0_piv_cost_k += basis_costs_k[r];
+        }
+      }
+      const double osd0_weight_k = base_hard_k + osd0_piv_cost_k;
+      double best_weight_k = osd0_weight_k;
+
+      std::vector<size_t> free_cols_k;
+      std::vector<stim::simd_bits<64>> F_columns_k;
+      std::vector<double> F_costs_k;
+      std::vector<size_t> best_free_indices_k;
+
+      if (osd_weight_ > 0 && num_solved_k > 0 && eff_order > 0) {
+        std::vector<uint8_t> active_pivot_k(num_solved_k, 0);
+        for (size_t r = 0; r < num_solved_k; ++r) {
+          if (S_solved_k[r] || basis_costs_k[r] < 0.0) active_pivot_k[r] = 1;
+        }
+        free_cols_k.reserve(active_free_cap_k);
+        F_columns_k.reserve(active_free_cap_k);
+        F_costs_k.reserve(active_free_cap_k);
+        for (const auto& fc : free_cands_k) {
+          size_t i = fc.local_idx;
+          size_t c = V_k[i];
+          const bool is_int_ehard = (e_hard[c] != 0);
+          if (free_cols_k.size() >= active_free_cap_k && !is_int_ehard) continue;
+          bool touches = is_int_ehard;
+          for (size_t r : fc.piv_rows) {
+            if (r < num_solved_k && active_pivot_k[r]) {
+              touches = true;
+              break;
+            }
+          }
+          if (!touches) continue;
+          free_cols_k.push_back(i);
+          stim::simd_bits<64> f_col(solved_bits_k);
+          for (size_t r : fc.piv_rows) {
+            if (r < num_solved_k) f_col[r] = true;
+          }
+          F_columns_k.push_back(std::move(f_col));
+          F_costs_k.push_back(flip_delta(c));
+        }
+
+        const size_t N_k = free_cols_k.size();
+        std::vector<LocalImprovingMove> imp_moves_k;
+        imp_moves_k.reserve(256);
+
+        auto eval_piv_k = [&](const uint64_t* words) -> double {
+          double piv_w = 0.0;
+          for (size_t w_idx = 0; w_idx < solved_words_k; ++w_idx) {
+            uint64_t w = words[w_idx];
+            size_t base_r = w_idx << 6;
+            while (w) {
+              size_t b = __builtin_ctzll(w);
+              piv_w += basis_costs_k[base_r + b];
+              w &= w - 1;
+            }
+          }
+          return piv_w;
+        };
+
+        std::vector<uint64_t> tmp_w(solved_words_k);
+        std::vector<uint64_t> s_i_w(solved_words_k);
+        std::vector<uint64_t> s_ij_w(solved_words_k);
+        std::vector<double> w1_w(N_k, osd0_weight_k);
+
+        for (size_t idx = 0; idx < N_k; ++idx) {
+          for (size_t w = 0; w < solved_words_k; ++w) {
+            tmp_w[w] = S_solved_k.u64[w] ^ F_columns_k[idx].u64[w];
+          }
+          double total_w = base_hard_k + F_costs_k[idx] + eval_piv_k(tmp_w.data());
+          w1_w[idx] = total_w;
+          if (total_w < osd0_weight_k - 1e-6) {
+            imp_moves_k.push_back({total_w, 1, {idx, 0, 0, 0}});
+          }
+          if (total_w < best_weight_k) {
+            best_weight_k = total_w;
+            best_free_indices_k = {idx};
+          }
+        }
+
+        if (osd_weight_ >= 2) {
+          for (size_t idx = 0; idx < N_k; ++idx) {
+            for (size_t w = 0; w < solved_words_k; ++w) {
+              s_i_w[w] = S_solved_k.u64[w] ^ F_columns_k[idx].u64[w];
+            }
+            double base_i = base_hard_k + F_costs_k[idx];
+            double bound_i = std::min(osd0_weight_k, w1_w[idx]);
+            for (size_t jdx = idx + 1; jdx < N_k; ++jdx) {
+              for (size_t w = 0; w < solved_words_k; ++w) {
+                tmp_w[w] = s_i_w[w] ^ F_columns_k[jdx].u64[w];
+              }
+              double total_w = base_i + F_costs_k[jdx] + eval_piv_k(tmp_w.data());
+              if (total_w < std::min(bound_i, w1_w[jdx]) - 1e-6) {
+                imp_moves_k.push_back({total_w, 2, {idx, jdx, 0, 0}});
+              }
+              if (total_w < best_weight_k) {
+                best_weight_k = total_w;
+                best_free_indices_k = {idx, jdx};
+              }
+            }
+          }
+
+          if (N_k >= 3) {
+            std::vector<size_t> w3_cols;
+            w3_cols.reserve(40);
+            for (size_t idx = 0; idx < N_k && w3_cols.size() < 40; ++idx) {
+              if (F_costs_k[idx] < 0.0 ||
+                  std::abs(llr_int_to_double(posteriors[V_k[free_cols_k[idx]]])) < 12.0) {
+                w3_cols.push_back(idx);
+              }
+            }
+            const size_t N3 = w3_cols.size();
+            for (size_t a3 = 0; a3 < N3; ++a3) {
+              size_t idx = w3_cols[a3];
+              for (size_t w = 0; w < solved_words_k; ++w) {
+                s_i_w[w] = S_solved_k.u64[w] ^ F_columns_k[idx].u64[w];
+              }
+              double base_i = base_hard_k + F_costs_k[idx];
+              double bound_i = std::min(osd0_weight_k, w1_w[idx]);
+              for (size_t b3 = a3 + 1; b3 < N3; ++b3) {
+                size_t jdx = w3_cols[b3];
+                for (size_t w = 0; w < solved_words_k; ++w) {
+                  s_ij_w[w] = s_i_w[w] ^ F_columns_k[jdx].u64[w];
+                }
+                double base_ij = base_i + F_costs_k[jdx];
+                double w2_ij = base_ij + eval_piv_k(s_ij_w.data());
+                double bound_ij = std::min({bound_i, w1_w[jdx], w2_ij});
+                for (size_t c3 = b3 + 1; c3 < N3; ++c3) {
+                  size_t kdx = w3_cols[c3];
+                  for (size_t w = 0; w < solved_words_k; ++w) {
+                    tmp_w[w] = s_ij_w[w] ^ F_columns_k[kdx].u64[w];
+                  }
+                  double total_w = base_ij + F_costs_k[kdx] + eval_piv_k(tmp_w.data());
+                  if (total_w < std::min(bound_ij, w1_w[kdx]) - 1e-6) {
+                    imp_moves_k.push_back({total_w, 3, {idx, jdx, kdx, 0}});
+                  }
+                  if (total_w < best_weight_k) {
+                    best_weight_k = total_w;
+                    best_free_indices_k = {idx, jdx, kdx};
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (!imp_moves_k.empty()) {
+          std::sort(imp_moves_k.begin(), imp_moves_k.end(),
+                    [](const LocalImprovingMove& a, const LocalImprovingMove& b) {
+                      return a.weight < b.weight;
+                    });
+          size_t K = std::min<size_t>(imp_moves_k.size(), 64);
+          for (size_t a = 0; a < K; ++a) {
+            std::vector<size_t> cur_set(imp_moves_k[a].f_idx,
+                                        imp_moves_k[a].f_idx + imp_moves_k[a].count);
+            double cur_best_w = imp_moves_k[a].weight;
+            for (size_t b = 0; b < K; ++b) {
+              if (a == b) continue;
+              bool disjoint = true;
+              for (uint32_t m = 0; m < imp_moves_k[b].count; ++m) {
+                size_t k = imp_moves_k[b].f_idx[m];
+                if (std::find(cur_set.begin(), cur_set.end(), k) != cur_set.end()) {
+                  disjoint = false;
+                  break;
+                }
+              }
+              if (!disjoint) continue;
+              std::vector<size_t> u_set = cur_set;
+              for (uint32_t m = 0; m < imp_moves_k[b].count; ++m) {
+                u_set.push_back(imp_moves_k[b].f_idx[m]);
+              }
+              for (size_t w = 0; w < solved_words_k; ++w) tmp_w[w] = S_solved_k.u64[w];
+              double pert_cost = 0.0;
+              for (size_t k : u_set) {
+                pert_cost += F_costs_k[k];
+                for (size_t w = 0; w < solved_words_k; ++w) tmp_w[w] ^= F_columns_k[k].u64[w];
+              }
+              double total_w = base_hard_k + pert_cost + eval_piv_k(tmp_w.data());
+              if (total_w < cur_best_w - 1e-6) {
+                cur_best_w = total_w;
+                cur_set = std::move(u_set);
+                if (total_w < best_weight_k - 1e-6) {
+                  best_weight_k = total_w;
+                  best_free_indices_k = cur_set;
+                }
+              }
+            }
+          }
+        }
+
+        if (N_k > 0) {
+          std::vector<uint8_t> in_best_free_k(N_k, 0);
+          for (size_t w = 0; w < solved_words_k; ++w) s_i_w[w] = S_solved_k.u64[w];
+          double cur_fc = 0.0;
+          for (size_t k : best_free_indices_k) {
+            in_best_free_k[k] = 1;
+            cur_fc += F_costs_k[k];
+            for (size_t w = 0; w < solved_words_k; ++w) s_i_w[w] ^= F_columns_k[k].u64[w];
+          }
+          bool any_ref = false;
+          for (size_t pass = 0; pass < 2; ++pass) {
+            bool improved = false;
+            for (size_t idx = 0; idx < N_k; ++idx) {
+              for (size_t w = 0; w < solved_words_k; ++w) {
+                tmp_w[w] = s_i_w[w] ^ F_columns_k[idx].u64[w];
+              }
+              double cand_fc =
+                  in_best_free_k[idx] ? (cur_fc - F_costs_k[idx]) : (cur_fc + F_costs_k[idx]);
+              double cand_total = base_hard_k + cand_fc + eval_piv_k(tmp_w.data());
+              if (cand_total < best_weight_k - 1e-6) {
+                best_weight_k = cand_total;
+                cur_fc = cand_fc;
+                in_best_free_k[idx] ^= 1;
+                for (size_t w = 0; w < solved_words_k; ++w) s_i_w[w] = tmp_w[w];
+                improved = true;
+                any_ref = true;
+              }
+            }
+            if (!improved) break;
+          }
+          if (any_ref) {
+            best_free_indices_k.clear();
+            for (size_t idx = 0; idx < N_k; ++idx) {
+              if (in_best_free_k[idx]) best_free_indices_k.push_back(idx);
+            }
+          }
+        }
+      }
+
+      // On round 0 (1-hop neighborhood), defer suspiciously expensive fixes (or odd single-defect
+      // boundary dumps) to round 1 so 2-hop expansion can merge with nearby partner defects or
+      // multi-hop chains before committing.
+      if (expand_round == 0) {
+        const double added_cost = best_weight_k - base_hard_k;
+        if ((comp_unsat_count == 1 && added_cost > 9.0) || added_cost > 18.0) {
+          profile_.t_solution += seconds_since(t_sol0);
+          return false;
+        }
+      }
+
+      stim::simd_bits<64> S_best_k = S_solved_k;
+      for (size_t k : best_free_indices_k) {
+        S_best_k ^= F_columns_k[k];
+        size_t vc = V_k[free_cols_k[k]];
+        e_hard[vc] ^= 1;
+        local_corr_total++;
+        for (size_t e = graph_.var_edge_offsets[vc]; e < graph_.var_edge_offsets[vc + 1]; ++e) {
+          S_res[graph_.var_edges[e]] ^= true;
+        }
+      }
+      for (size_t r = 0; r < num_solved_k; ++r) {
+        if (S_best_k[r]) {
+          size_t vc = row_to_basis_col_k[r];
+          e_hard[vc] ^= 1;
+          local_corr_total++;
+          for (size_t e = graph_.var_edge_offsets[vc]; e < graph_.var_edge_offsets[vc + 1]; ++e) {
+            S_res[graph_.var_edges[e]] ^= true;
+          }
+        }
+      }
+      profile_.t_solution += seconds_since(t_sol0);
+      return true;
+    };
+
+    for (int round = 0; round < 3 && !remaining_unsat.empty(); ++round) {
+      const auto t_bfs0 = ProfileClock::now();
+      const uint32_t g_loc = next_scratch_gen();
+      std::vector<size_t> d_active;
+      d_active.reserve(remaining_unsat.size() * 16);
+      for (size_t d : remaining_unsat) {
+        if (S_res[d] && det_local_stamp_[d] != g_loc) {
+          det_local_stamp_[d] = g_loc;
+          d_active.push_back(d);
+        }
+      }
+      if (d_active.empty()) {
+        remaining_unsat.clear();
+        profile_.t_residual += seconds_since(t_bfs0);
+        break;
+      }
+
+      bool overflow = false;
+      size_t hop_start = 0;
+      for (int hop = 0; hop <= round && !overflow; ++hop) {
+        size_t hop_end = d_active.size();
+        for (size_t qi = hop_start; qi < hop_end && !overflow; ++qi) {
+          size_t d = d_active[qi];
+          for (size_t e = graph_.check_edge_offsets[d]; e < graph_.check_edge_offsets[d + 1]; ++e) {
+            size_t v = graph_.check_edges[e];
+            if (var_bfs_stamp_[v] == g_loc) continue;
+            var_bfs_stamp_[v] = g_loc;
+            for (size_t ve = graph_.var_edge_offsets[v]; ve < graph_.var_edge_offsets[v + 1]; ++ve) {
+              size_t d1 = graph_.var_edges[ve];
+              if (det_local_stamp_[d1] != g_loc) {
+                det_local_stamp_[d1] = g_loc;
+                d_active.push_back(d1);
+                if (d_active.size() > max_local_dets) {
+                  overflow = true;
+                  break;
+                }
+              }
+            }
+            if (overflow) break;
+          }
+        }
+        hop_start = hop_end;
+      }
+      if (overflow) {
+        profile_.t_residual += seconds_since(t_bfs0);
+        break;
+      }
+
+      // Close under connected e_hard == 1 variables so BP false positives can be unflipped,
+      // and under BP-active low-LLR variables (post < prior/2) so oscillating trapping sets and
+      // weight-3/4 hyperedges touching the cluster stay inside V_k.
+      const uint32_t g_eh = next_scratch_gen();
+      size_t q_head = 0;
+      while (q_head < d_active.size() && !overflow) {
+        size_t d = d_active[q_head++];
+        for (size_t e = graph_.check_edge_offsets[d]; e < graph_.check_edge_offsets[d + 1]; ++e) {
+          size_t v = graph_.check_edges[e];
+          if (!e_hard[v] || var_bfs_stamp_[v] == g_eh) continue;
+          var_bfs_stamp_[v] = g_eh;
+          for (size_t ve = graph_.var_edge_offsets[v]; ve < graph_.var_edge_offsets[v + 1]; ++ve) {
+            size_t d2 = graph_.var_edges[ve];
+            if (det_local_stamp_[d2] != g_loc) {
+              det_local_stamp_[d2] = g_loc;
+              d_active.push_back(d2);
+              if (d_active.size() > max_local_dets) {
+                overflow = true;
+                break;
+              }
+            }
+          }
+          if (overflow) break;
+        }
+      }
+      if (overflow) {
+        profile_.t_residual += seconds_since(t_bfs0);
+        break;
+      }
+
+      const size_t soft_det_cap = std::min<size_t>(max_local_dets, d_active.size() + 512);
+      const uint32_t g_soft = next_scratch_gen();
+      size_t sq_head = 0;
+      while (sq_head < d_active.size() && d_active.size() < soft_det_cap) {
+        size_t d = d_active[sq_head++];
+        for (size_t e = graph_.check_edge_offsets[d]; e < graph_.check_edge_offsets[d + 1]; ++e) {
+          size_t v = graph_.check_edges[e];
+          if (var_bfs_stamp_[v] == g_soft) continue;
+          const LLR_INT p_llr = custom_priors ? (*custom_priors)[v] : graph_.priors[v];
+          if (posteriors[v] >= (p_llr >> 1)) continue;
+          var_bfs_stamp_[v] = g_soft;
+          for (size_t ve = graph_.var_edge_offsets[v]; ve < graph_.var_edge_offsets[v + 1]; ++ve) {
+            size_t d2 = graph_.var_edges[ve];
+            if (det_local_stamp_[d2] != g_loc) {
+              det_local_stamp_[d2] = g_loc;
+              d_active.push_back(d2);
+              if (d_active.size() >= soft_det_cap) break;
+            }
+          }
+          if (d_active.size() >= soft_det_cap) break;
+        }
+      }
+
+      // Mark interior variables V_int = {v : N(v) != empty and N(v) subset of d_active}.
+      for (size_t d : d_active) {
+        for (size_t e = graph_.check_edge_offsets[d]; e < graph_.check_edge_offsets[d + 1]; ++e) {
+          size_t v = graph_.check_edges[e];
+          if (var_seen_stamp_[v] == g_loc) continue;
+          var_seen_stamp_[v] = g_loc;
+          if (graph_.var_edge_offsets[v] == graph_.var_edge_offsets[v + 1]) continue;
+          bool all_in = true;
+          for (size_t ve = graph_.var_edge_offsets[v]; ve < graph_.var_edge_offsets[v + 1]; ++ve) {
+            if (det_local_stamp_[graph_.var_edges[ve]] != g_loc) {
+              all_in = false;
+              break;
+            }
+          }
+          if (all_in) var_int_stamp_[v] = g_loc;
+        }
+      }
+
+      const uint32_t g_comp = next_scratch_gen();
+      std::vector<size_t> next_remaining;
+      std::vector<size_t> D_k;
+      std::vector<size_t> V_k;
+      std::vector<size_t> comp_unsat;
+      profile_.t_residual += seconds_since(t_bfs0);
+
+      for (size_t d0 : remaining_unsat) {
+        if (!S_res[d0] || det_comp_stamp_[d0] == g_comp) continue;
+        const auto t_c0 = ProfileClock::now();
+        D_k.clear();
+        V_k.clear();
+        comp_unsat.clear();
+        det_comp_stamp_[d0] = g_comp;
+        D_k.push_back(d0);
+        size_t cq = 0;
+        while (cq < D_k.size()) {
+          size_t d = D_k[cq++];
+          if (S_res[d]) comp_unsat.push_back(d);
+          for (size_t e = graph_.check_edge_offsets[d]; e < graph_.check_edge_offsets[d + 1]; ++e) {
+            size_t v = graph_.check_edges[e];
+            if (var_int_stamp_[v] != g_loc || var_bfs_stamp_[v] == g_comp) continue;
+            var_bfs_stamp_[v] = g_comp;
+            V_k.push_back(v);
+            for (size_t ve = graph_.var_edge_offsets[v]; ve < graph_.var_edge_offsets[v + 1]; ++ve) {
+              size_t dn = graph_.var_edges[ve];
+              if (det_comp_stamp_[dn] != g_comp) {
+                det_comp_stamp_[dn] = g_comp;
+                D_k.push_back(dn);
+              }
+            }
+          }
+        }
+        profile_.t_residual += seconds_since(t_c0);
+
+        if (D_k.size() > max_local_dets || !solve_single_cluster(D_k, V_k, round, comp_unsat.size())) {
+          for (size_t du : comp_unsat) next_remaining.push_back(du);
+        }
+      }
+
+      remaining_unsat = std::move(next_remaining);
+    }
+
+    if (remaining_unsat.empty()) {
+      if (out_corr_size != nullptr) *out_corr_size = local_corr_total;
+      if (predicted_errors != nullptr) predicted_errors->clear();
+      std::vector<uint8_t> obs_result(num_observables, 0);
+      for (size_t c = 0; c < num_errors; ++c) {
+        if (e_hard[c]) record_flipped_var(c, obs_result);
+      }
+      profile_.t_total += seconds_since(t_osd_start);
+      return obs_result;
+    }
+
+    // Refresh unsat_dets for global fallback on any remaining unsatisfied residual defects.
+    t_phase = ProfileClock::now();
+    unsat_dets.clear();
+    for (size_t w = 0; w < det_words; ++w) {
+      uint64_t word = S_res.u64[w];
+      while (word != 0) {
+        size_t d = (w << 6) + __builtin_ctzll(word);
+        if (d < num_detectors) unsat_dets.push_back(d);
+        word &= word - 1;
+      }
+    }
+  }
+
   // Construct the Interior Local Subgraph (D_local, V_interior) around the residual syndrome:
   // 1. D_0 = {d : S_res[d] == 1}
   // 2. D_1 = {d : touched by any v in N(D_0)}
@@ -131,14 +824,10 @@ std::vector<uint8_t> OsdPostProcessor::process(
   // 4. V_interior = {v : N(v) != empty and N(v) subset of D_local}
   std::vector<uint8_t> in_D_local(num_detectors, 0);
   std::vector<uint8_t> in_V_interior(num_errors, 0);
-  std::vector<size_t> unsat_dets;
   std::vector<size_t> d_queue;
-  for (size_t d = 0; d < num_detectors; ++d) {
-    if (S_res[d]) {
-      unsat_dets.push_back(d);
-      in_D_local[d] = 1;
-      d_queue.push_back(d);
-    }
+  for (size_t d : unsat_dets) {
+    in_D_local[d] = 1;
+    d_queue.push_back(d);
   }
 
   const bool use_interior_pullin = (osd_weight_ > 0) && (osd_order_ > 0);
@@ -217,11 +906,6 @@ std::vector<uint8_t> OsdPostProcessor::process(
   t_phase = ProfileClock::now();
   std::vector<size_t> sorted_cols(num_errors);
   std::iota(sorted_cols.begin(), sorted_cols.end(), 0);
-  auto cmp = [&](size_t a, size_t b) {
-    const LLR_UINT ma = static_cast<LLR_UINT>(std::abs(posteriors[a]));
-    const LLR_UINT mb = static_cast<LLR_UINT>(std::abs(posteriors[b]));
-    return (ma != mb) ? (ma < mb) : (a < b);
-  };
   if (osd_partial_sort_ && max_osd_cols < num_errors) {
     std::nth_element(sorted_cols.begin(), sorted_cols.begin() + max_osd_cols, sorted_cols.end(), cmp);
     std::sort(sorted_cols.begin(), sorted_cols.begin() + max_osd_cols, cmp);
@@ -267,10 +951,6 @@ std::vector<uint8_t> OsdPostProcessor::process(
   profile_.t_sort += seconds_since(t_phase);
 
   t_phase = ProfileClock::now();
-  const size_t eff_order =
-      (osd_weight_ >= 2 && osd_order_ >= 30) ? (osd_order_ * 2) : osd_order_;
-  const size_t max_wide_order = std::max<size_t>(eff_order, 120);
-
   stim::simd_bits<64> unpivoted_mask(det_bits);
   for (size_t d = 0; d < num_detectors; ++d) unpivoted_mask[d] = true;
   profile_.t_matrix_build += seconds_since(t_phase);
@@ -471,7 +1151,6 @@ std::vector<uint8_t> OsdPostProcessor::process(
   for (size_t c = 0; c < num_errors; ++c) {
     if (e_hard[c]) base_hard_cost += var_cost(c);
   }
-  auto flip_delta = [&](size_t c) -> double { return e_hard[c] ? -var_cost(c) : var_cost(c); };
 
   const size_t solved_words = (std::max<size_t>(1, num_solved) + 63) / 64;
   const size_t solved_bits = solved_words * 64;
@@ -735,7 +1414,7 @@ std::vector<uint8_t> OsdPostProcessor::process(
       corr_size++;
     }
   }
-  if (out_corr_size != nullptr) *out_corr_size = corr_size;
+  if (out_corr_size != nullptr) *out_corr_size = corr_size + local_corr_total;
 
   if (predicted_errors != nullptr) predicted_errors->clear();
   std::vector<uint8_t> obs_result(num_observables, 0);

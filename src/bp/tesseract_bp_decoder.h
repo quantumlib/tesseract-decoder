@@ -76,13 +76,27 @@ class TesseractBpDecoder {
       std::vector<std::vector<size_t>>* predicted_errors_batch = nullptr,
       const std::vector<std::vector<std::pair<size_t, LLR_INT>>>* sparse_custom_priors_per_shot =
           nullptr,
-      std::vector<uint8_t>* low_confidence_shots = nullptr);
+      std::vector<uint8_t>* low_confidence_shots = nullptr,
+      std::vector<std::vector<uint32_t>>* ambiguous_dets_batch = nullptr);
 
   double cost_from_errors(const std::vector<size_t>& predicted_errors) const;
+  std::vector<uint8_t> observables_from_errors(const std::vector<size_t>& predicted_errors) const;
+
+  // Recombines two valid error sets component-by-component on their 0-syndrome symmetric
+  // difference Delta = best_errs XOR cand_errs, adopting strictly lower-cost components from
+  // cand_errs into best_errs. Returns true if best_errs changed.
+  bool recombine_error_sets(std::vector<size_t>& best_errs, const std::vector<size_t>& cand_errs,
+                            const std::vector<LLR_INT>* custom_priors = nullptr,
+                            std::vector<uint32_t>* out_obs_disagree_dets = nullptr,
+                            bool* out_any_obs_disagree = nullptr,
+                            bool* out_had_invalid_cycle = nullptr);
 
   size_t num_detectors() const { return graph_.num_checks; }
   size_t num_variables() const { return graph_.num_vars; }
   const TannerGraph& graph() const { return graph_; }
+  const std::vector<int>& variable_observables(size_t var_idx) const {
+    return hyperedge_observables_[var_idx];
+  }
   tesseract_decoder::common::Symptom variable_symptom(size_t var_idx) const;
   size_t num_observables() const;
 
@@ -106,6 +120,12 @@ class TesseractBpDecoder {
   BpDecodeProfile profile_;
   std::vector<int> last_shot_iters_;
   std::vector<int> last_shot_min_abs_llr_;
+
+  // Generation-stamped scratch arrays for O(|Delta|) cycle-component recombination.
+  std::vector<uint32_t> recomb_check_stamp_;
+  std::vector<uint32_t> recomb_check_owner_;
+  std::vector<uint8_t> recomb_check_parity_;
+  uint32_t recomb_gen_ = 1;
 };
 
 }  // namespace bp

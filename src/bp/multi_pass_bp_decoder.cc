@@ -252,11 +252,15 @@ void MultiPassBpDecoder::initialize(const stim::DetectorErrorModel& dem,
   // Compact each component onto its own detectors so that its Tanner graph (and the dense OSD
   // matrix built from it) has no empty rows for the other component's detectors.
   std::array<std::vector<int>, 2> local_to_global;
+  local_to_global_det_[0].clear();
+  local_to_global_det_[1].clear();
   global_to_local_det_.assign(global_det_to_comp_id_.size(), 0);
   for (size_t d = 0; d < global_det_to_comp_id_.size(); ++d) {
-    auto& l2g = local_to_global[global_det_to_comp_id_[d]];
+    int cid = global_det_to_comp_id_[d];
+    auto& l2g = local_to_global[cid];
     global_to_local_det_[d] = static_cast<uint32_t>(l2g.size());
     l2g.push_back(static_cast<int>(d));
+    local_to_global_det_[cid].push_back(static_cast<uint32_t>(d));
   }
   auto compact_component_dem = [&](const stim::DetectorErrorModel& comp_dem, size_t c) {
     stim::DetectorErrorModel out;
@@ -384,10 +388,36 @@ void MultiPassBpDecoder::build_causal_schedule() {
   }
 }
 
+std::vector<GlobalPredictedError> MultiPassBpDecoder::extract_global_errors(
+    const std::array<std::vector<uint32_t>, 2>& comp_var_ids) const {
+  std::vector<GlobalPredictedError> out;
+  out.reserve(comp_var_ids[0].size() + comp_var_ids[1].size());
+  for (size_t c = 0; c < 2; ++c) {
+    if (!component_decoders_[c].decoder) continue;
+    const auto& graph = component_decoders_[c].decoder->graph();
+    const bool has_map = !local_to_global_det_[c].empty();
+    for (uint32_t v : comp_var_ids[c]) {
+      if (v >= graph.num_vars) continue;
+      GlobalPredictedError ge;
+      for (size_t e = graph.var_edge_offsets[v]; e < graph.var_edge_offsets[v + 1]; ++e) {
+        size_t ld = graph.var_edges[e];
+        uint32_t gd = has_map ? local_to_global_det_[c][ld] : static_cast<uint32_t>(ld);
+        ge.detectors.push_back(gd);
+      }
+      std::sort(ge.detectors.begin(), ge.detectors.end());
+      ge.observables = component_decoders_[c].decoder->variable_observables(v);
+      std::sort(ge.observables.begin(), ge.observables.end());
+      out.push_back(std::move(ge));
+    }
+  }
+  return out;
+}
+
 std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
     const std::vector<std::vector<uint64_t>>& detection_events_batch,
     std::vector<uint8_t>* low_confidence_shots,
-    std::vector<double>* predicted_costs_batch) {
+    std::vector<double>* predicted_costs_batch,
+    std::vector<MultiPassShotState>* shot_states_batch) {
   size_t num_shots = detection_events_batch.size();
   std::vector<std::vector<uint8_t>> results(num_shots);
   if (low_confidence_shots != nullptr) {
@@ -395,6 +425,9 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
   }
   if (predicted_costs_batch != nullptr) {
     predicted_costs_batch->assign(num_shots, 0.0);
+  }
+  if (shot_states_batch != nullptr) {
+    shot_states_batch->assign(num_shots, {});
   }
   if (num_shots == 0) return results;
 
@@ -424,19 +457,25 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
   std::array<std::vector<uint8_t>, 2> comp_lc_saved;
   comp_lc_saved[0].assign(num_shots, 0);
   comp_lc_saved[1].assign(num_shots, 0);
+  std::array<std::vector<std::vector<uint32_t>>, 2> comp_amb_dets_saved;
 
   for (size_t pass = 0; pass < pass_schedule_.size(); ++pass) {
     const bool is_final_pass = (pass + 1 == pass_schedule_.size());
     for (size_t comp : pass_schedule_[pass]) {
       std::vector<uint8_t> comp_low_conf;
+      std::vector<std::vector<uint32_t>> comp_amb_dets;
       comp_results[comp] = component_decoders_[comp].decoder->decode_batch(
           comp_syndromes[comp], component_decoders_[comp].post_processor,
           /*custom_priors_per_shot=*/nullptr,
           &comp_predicted_errors[comp],
           (pass == 0) ? nullptr : &sparse_custom_priors_per_shot[comp],
-          &comp_low_conf);
+          &comp_low_conf,
+          (shot_states_batch != nullptr) ? &comp_amb_dets : nullptr);
       if (!comp_low_conf.empty()) {
         comp_lc_saved[comp] = comp_low_conf;
+      }
+      if (shot_states_batch != nullptr) {
+        comp_amb_dets_saved[comp] = std::move(comp_amb_dets);
       }
     }
     if (!is_final_pass && reweight_mode_ != BpReweightMode::kNone) {
@@ -557,6 +596,29 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
         (*low_confidence_shots)[s] = 1;
       } else if (lc0 != 0 || lc1 != 0) {
         (*low_confidence_shots)[s] = 2;
+      }
+    }
+  }
+  if (shot_states_batch != nullptr) {
+    for (size_t s = 0; s < num_shots; ++s) {
+      auto& st = (*shot_states_batch)[s];
+      for (size_t c = 0; c < 2; ++c) {
+        st.comp_var_ids[c].reserve(comp_predicted_errors[c][s].size());
+        for (size_t v : comp_predicted_errors[c][s]) {
+          st.comp_var_ids[c].push_back(static_cast<uint32_t>(v));
+        }
+        if (s < comp_amb_dets_saved[c].size() && !comp_amb_dets_saved[c][s].empty()) {
+          const bool has_map = !local_to_global_det_[c].empty();
+          for (uint32_t ld : comp_amb_dets_saved[c][s]) {
+            st.ambiguous_detectors.push_back(has_map ? local_to_global_det_[c][ld] : ld);
+          }
+        }
+      }
+      if (!st.ambiguous_detectors.empty()) {
+        std::sort(st.ambiguous_detectors.begin(), st.ambiguous_detectors.end());
+        st.ambiguous_detectors.erase(
+            std::unique(st.ambiguous_detectors.begin(), st.ambiguous_detectors.end()),
+            st.ambiguous_detectors.end());
       }
     }
   }

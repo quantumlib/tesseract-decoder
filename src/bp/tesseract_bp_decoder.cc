@@ -220,6 +220,10 @@ TesseractBpDecoder::TesseractBpDecoder(const stim::DetectorErrorModel& dem, cons
     }
   }
   graph_.build();
+  recomb_check_stamp_.assign(num_checks, 0);
+  recomb_check_owner_.assign(num_checks, 0);
+  recomb_check_parity_.assign(num_checks, 0);
+  recomb_gen_ = 1;
 
   profile_.t_construct += seconds_since(t_construct_start);
 }
@@ -300,13 +304,205 @@ double TesseractBpDecoder::cost_from_errors(const std::vector<size_t>& predicted
   return total_cost;
 }
 
+std::vector<uint8_t> TesseractBpDecoder::observables_from_errors(
+    const std::vector<size_t>& predicted_errors) const {
+  const size_t num_obs = num_observables();
+  std::vector<uint8_t> obs_result(num_obs, 0);
+  for (size_t v : predicted_errors) {
+    if (v < hyperedge_observables_.size()) {
+      for (int obs : hyperedge_observables_[v]) {
+        if (obs >= 0 && static_cast<size_t>(obs) < num_obs) {
+          obs_result[obs] ^= 1;
+        }
+      }
+    }
+  }
+  return obs_result;
+}
+
+bool TesseractBpDecoder::recombine_error_sets(std::vector<size_t>& best_errs,
+                                              const std::vector<size_t>& cand_errs,
+                                              const std::vector<LLR_INT>* custom_priors,
+                                              std::vector<uint32_t>* out_obs_disagree_dets,
+                                              bool* out_any_obs_disagree,
+                                              bool* out_had_invalid_cycle) {
+  if (out_any_obs_disagree != nullptr) *out_any_obs_disagree = false;
+  if (out_had_invalid_cycle != nullptr) *out_had_invalid_cycle = false;
+
+  if (!std::is_sorted(best_errs.begin(), best_errs.end())) {
+    std::sort(best_errs.begin(), best_errs.end());
+  }
+  const std::vector<size_t>* cand_ptr = &cand_errs;
+  std::vector<size_t> cand_sorted;
+  if (!std::is_sorted(cand_errs.begin(), cand_errs.end())) {
+    cand_sorted = cand_errs;
+    std::sort(cand_sorted.begin(), cand_sorted.end());
+    cand_ptr = &cand_sorted;
+  }
+  const auto& cand = *cand_ptr;
+
+  struct DeltaVar {
+    size_t v;
+    bool in_best;
+  };
+  std::vector<DeltaVar> delta;
+  delta.reserve(best_errs.size() + cand.size());
+  size_t ib = 0, ic = 0;
+  while (ib < best_errs.size() && ic < cand.size()) {
+    if (best_errs[ib] == cand[ic]) {
+      ++ib;
+      ++ic;
+    } else if (best_errs[ib] < cand[ic]) {
+      delta.push_back({best_errs[ib++], true});
+    } else {
+      delta.push_back({cand[ic++], false});
+    }
+  }
+  while (ib < best_errs.size()) delta.push_back({best_errs[ib++], true});
+  while (ic < cand.size()) delta.push_back({cand[ic++], false});
+  if (delta.empty()) return false;
+
+  const size_t D = delta.size();
+  std::vector<uint32_t> parent(D);
+  for (size_t i = 0; i < D; ++i) parent[i] = static_cast<uint32_t>(i);
+  auto uf_find = [&](uint32_t x) {
+    while (parent[x] != x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  auto uf_unite = [&](uint32_t a, uint32_t b) {
+    uint32_t ra = uf_find(a), rb = uf_find(b);
+    if (ra != rb) parent[rb] = ra;
+  };
+
+  if (++recomb_gen_ == 0) {
+    std::fill(recomb_check_stamp_.begin(), recomb_check_stamp_.end(), 0);
+    recomb_gen_ = 1;
+  }
+  const uint32_t gen = recomb_gen_;
+  for (size_t i = 0; i < D; ++i) {
+    const size_t v = delta[i].v;
+    for (size_t e = graph_.var_edge_offsets[v]; e < graph_.var_edge_offsets[v + 1]; ++e) {
+      const size_t c = graph_.var_edges[e];
+      if (recomb_check_stamp_[c] != gen) {
+        recomb_check_stamp_[c] = gen;
+        recomb_check_owner_[c] = static_cast<uint32_t>(i);
+      } else {
+        uf_unite(static_cast<uint32_t>(i), recomb_check_owner_[c]);
+      }
+    }
+  }
+
+  std::vector<int32_t> root_to_cid(D, -1);
+  std::vector<std::vector<size_t>> comps;
+  for (size_t i = 0; i < D; ++i) {
+    uint32_t r = uf_find(static_cast<uint32_t>(i));
+    if (root_to_cid[r] < 0) {
+      root_to_cid[r] = static_cast<int32_t>(comps.size());
+      comps.emplace_back();
+    }
+    comps[root_to_cid[r]].push_back(i);
+  }
+
+  const std::vector<LLR_INT>& p_vec = custom_priors ? *custom_priors : graph_.priors;
+  auto var_prior_w = [&](size_t v) -> double {
+    return (v < p_vec.size()) ? std::max(1e-3, std::abs(llr_int_to_double(p_vec[v]))) : 0.0;
+  };
+
+  const size_t num_obs = num_observables();
+  std::vector<uint8_t> swap_delta(D, 0);
+  bool any_swapped = false;
+  std::vector<size_t> touched_checks;
+  std::vector<uint8_t> comp_obs(num_obs, 0);
+
+  for (const auto& members : comps) {
+    touched_checks.clear();
+    double w_best_c = 0.0;
+    double w_cand_c = 0.0;
+    for (size_t idx : members) {
+      const size_t v = delta[idx].v;
+      if (delta[idx].in_best) {
+        w_best_c += var_prior_w(v);
+      } else {
+        w_cand_c += var_prior_w(v);
+      }
+      for (size_t e = graph_.var_edge_offsets[v]; e < graph_.var_edge_offsets[v + 1]; ++e) {
+        const size_t c = graph_.var_edges[e];
+        if (recomb_check_parity_[c] == 0) touched_checks.push_back(c);
+        recomb_check_parity_[c] ^= 1;
+      }
+    }
+    bool is_valid_cycle = true;
+    for (size_t c : touched_checks) {
+      if (recomb_check_parity_[c] != 0) is_valid_cycle = false;
+      recomb_check_parity_[c] = 0;
+    }
+    if (!is_valid_cycle) {
+      if (out_had_invalid_cycle != nullptr) *out_had_invalid_cycle = true;
+      continue;
+    }
+
+    if (num_obs > 0) {
+      std::fill(comp_obs.begin(), comp_obs.end(), 0);
+      for (size_t idx : members) {
+        for (int obs : hyperedge_observables_[delta[idx].v]) {
+          if (obs >= 0 && static_cast<size_t>(obs) < num_obs) comp_obs[obs] ^= 1;
+        }
+      }
+      bool comp_flips_obs = false;
+      for (uint8_t b : comp_obs) {
+        if (b) {
+          comp_flips_obs = true;
+          if (out_any_obs_disagree != nullptr) *out_any_obs_disagree = true;
+          break;
+        }
+      }
+      if (comp_flips_obs && out_obs_disagree_dets != nullptr) {
+        for (size_t c : touched_checks) {
+          out_obs_disagree_dets->push_back(static_cast<uint32_t>(c));
+        }
+      }
+    }
+
+    if (w_cand_c + 1e-6 < w_best_c) {
+      any_swapped = true;
+      for (size_t idx : members) swap_delta[idx] = 1;
+    }
+  }
+
+  if (!any_swapped) return false;
+
+  std::vector<size_t> new_best;
+  new_best.reserve(best_errs.size() + cand.size());
+  size_t bi = 0, di = 0;
+  while (bi < best_errs.size() || di < D) {
+    if (di < D && !swap_delta[di]) {
+      ++di;
+      continue;
+    }
+    if (bi < best_errs.size() && (di == D || best_errs[bi] < delta[di].v)) {
+      new_best.push_back(best_errs[bi++]);
+    } else if (di < D && (bi == best_errs.size() || delta[di].v < best_errs[bi])) {
+      new_best.push_back(delta[di++].v);
+    } else {
+      ++bi;
+      ++di;
+    }
+  }
+  best_errs = std::move(new_best);
+  return true;
+}
+
 std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
     const std::vector<std::vector<uint64_t>>& detection_events_batch,
     const std::shared_ptr<OsdPostProcessor>& post_processor,
     const std::vector<std::vector<LLR_INT>>* custom_priors_per_shot,
     std::vector<std::vector<size_t>>* predicted_errors_batch,
     const std::vector<std::vector<std::pair<size_t, LLR_INT>>>* sparse_custom_priors_per_shot,
-    std::vector<uint8_t>* low_confidence_shots) {
+    std::vector<uint8_t>* low_confidence_shots,
+    std::vector<std::vector<uint32_t>>* ambiguous_dets_batch) {
   size_t num_shots = detection_events_batch.size();
   std::vector<std::vector<uint8_t>> results(num_shots);
   if (predicted_errors_batch != nullptr) {
@@ -314,6 +510,9 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
   }
   if (low_confidence_shots != nullptr) {
     low_confidence_shots->assign(num_shots, 0);
+  }
+  if (ambiguous_dets_batch != nullptr) {
+    ambiguous_dets_batch->assign(num_shots, {});
   }
   last_shot_iters_.assign(num_shots, 0);
   last_shot_min_abs_llr_.assign(num_shots, 32767);
@@ -823,8 +1022,10 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
             current_batch.push_back({});
           }
 
-          const std::vector<LLR_INT>* priors_flat_ptr = populate_batch_custom_priors(
-              actual_size, [&](size_t b) { return still_unconv[current_shot_indices[b]].real_shot_idx; });
+          const std::vector<LLR_INT>* priors_flat_ptr =
+              populate_batch_custom_priors(actual_size, [&](size_t b) {
+                return still_unconv[current_shot_indices[b]].real_shot_idx;
+              });
 
           const auto t_bp_start = ProfileClock::now();
           std::vector<BPResult> r_results = bp_serial_min_sum(
@@ -934,6 +1135,7 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
 
     const bool enable_seed_pruning = params_.osd_col_truncation && params_.osd_partial_sort;
     bool seed_agreed = false;
+    bool any_comp_obs_disagree = false;
     auto should_prune_relay = [&]() {
       return enable_seed_pruning &&
              (best_errs.size() <= 2 || (seed_agreed && best_corr_size <= 1));
@@ -951,10 +1153,24 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
       if (cand_errs == best_errs) {
         seed_agreed = true;
         best_corr_size = std::min(best_corr_size, cand_corr_size);
-      } else if (w + 1e-5 < best_w) {
+        return;
+      }
+      bool comp_obs_dis = false;
+      bool had_invalid = false;
+      std::vector<uint32_t>* amb_ptr =
+          ambiguous_dets_batch ? &(*ambiguous_dets_batch)[real_shot_idx] : nullptr;
+      bool changed = recombine_error_sets(best_errs, cand_errs, shot_priors, amb_ptr,
+                                          &comp_obs_dis, &had_invalid);
+      if (comp_obs_dis) any_comp_obs_disagree = true;
+      if (changed) {
+        best_w = compute_error_set_weight(graph_, shot_priors, best_errs);
+        best_obs = observables_from_errors(best_errs);
+        best_corr_size = std::min(best_corr_size, cand_corr_size);
+        seed_agreed = false;
+      } else if (had_invalid && w + 1e-5 < best_w) {
+        best_errs = cand_errs;
         best_w = w;
         best_obs = std::move(cand_obs);
-        best_errs = std::move(cand_errs);
         best_corr_size = cand_corr_size;
         seed_agreed = false;
       }
@@ -1009,7 +1225,8 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
                            ? std::numeric_limits<double>::infinity()
                            : (min_diff_w - best_w);
       const double fallback_margin = params_.fallback_margin;
-      low_confidence = (agreement_fraction < 0.999 || delta_w < fallback_margin);
+      low_confidence =
+          (agreement_fraction < 0.999 || delta_w < fallback_margin || any_comp_obs_disagree);
     }
     if (low_confidence_shots != nullptr) {
       (*low_confidence_shots)[real_shot_idx] = low_confidence ? 1 : 2;

@@ -30,6 +30,16 @@ struct MultiPassBpConfig {
   bool soft_reweight = true;
 };
 
+struct GlobalPredictedError {
+  std::vector<uint32_t> detectors;
+  std::vector<int> observables;
+};
+
+struct MultiPassShotState {
+  std::array<std::vector<uint32_t>, 2> comp_var_ids;
+  std::vector<uint32_t> ambiguous_detectors;
+};
+
 class MultiPassBpDecoder {
  public:
   MultiPassBpDecoder(const stim::DetectorErrorModel& dem, const MultiPassBpConfig& config);
@@ -40,7 +50,11 @@ class MultiPassBpDecoder {
   std::vector<std::vector<uint8_t>> decode_batch(
       const std::vector<std::vector<uint64_t>>& detection_events_batch,
       std::vector<uint8_t>* low_confidence_shots = nullptr,
-      std::vector<double>* predicted_costs_batch = nullptr);
+      std::vector<double>* predicted_costs_batch = nullptr,
+      std::vector<MultiPassShotState>* shot_states_batch = nullptr);
+
+  std::vector<GlobalPredictedError> extract_global_errors(
+      const std::array<std::vector<uint32_t>, 2>& comp_var_ids) const;
 
   size_t num_observables() const;
   size_t total_detectors() const;
@@ -68,8 +82,9 @@ class MultiPassBpDecoder {
   size_t stage1_bp_converged_shots_ = 0;
   size_t primary_bp_converged_shots_ = 0;
   size_t stage1_osd_shots_ = 0;
-  // Maps a global detector id to its index within its own component decoder.
+  // Maps a global detector id to its index within its own component decoder (and reverse).
   std::vector<uint32_t> global_to_local_det_;
+  std::array<std::vector<uint32_t>, 2> local_to_global_det_;
 
   struct ComponentDecoder {
     int assignment_label = 0;
