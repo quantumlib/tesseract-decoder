@@ -17,10 +17,10 @@
 (function () {
   "use strict";
 
-  const DEC_ORDER = ["B", "G", "M", "P", "O", "O+", "R", "T", "L"];
-  const SCALING_DEC_ORDER = ["B", "G", "M", "R", "P", "O", "O+", "L"];
-  const SIZE_SCALING_DEC_ORDER = ["AQ", "H", "O+", "O", "P", "M", "R", "G", "B", "L"];
-  const ROUND_SWEEP_DEC_ORDER = ["B", "M", "O", "O+"];
+  const DEC_ORDER = ["B", "G", "M", "O", "E", "E*", "R", "T", "L"];
+  const SCALING_DEC_ORDER = ["B", "G", "M", "R", "O", "E", "E*", "L"];
+  const SIZE_SCALING_DEC_ORDER = ["AQ", "H", "E*", "E", "O", "M", "R", "G", "B", "L"];
+  const ROUND_SWEEP_DEC_ORDER = ["B", "M", "E", "E*"];
 
   const SERIES_STYLE_7 = [
     { id: "AQ", label: "AQ Baseline (AlphaQubit)", short: "AQ Baseline", color: "#283142", shape: "D", dash: [6, 4], lw: 2.2 },
@@ -31,9 +31,9 @@
     { id: "R", label: "[R] Relay-BP", short: "[R] Relay-BP", color: "#E66100", shape: "P", dash: [3, 3], lw: 2.0 },
     { id: "T", label: "[T] Telescoping-BP", short: "[T] Telescoping-BP", color: "#7B3F00", shape: "p", dash: [5, 2], lw: 2.0 },
     { id: "L", label: "[L] LDPC BP-OSD (stimbposd)", short: "[L] LDPC BP-OSD", color: "#8E24AA", shape: "*", dash: [2, 2], lw: 2.0 },
-    { id: "P", label: "[P] Pure MP BP-OSD (O10/W2, no relay/traj)", short: "[P] Pure MP-OSD", color: "#0284C7", shape: "o", dash: [4, 2], lw: 2.1 },
-    { id: "O", label: "[O] Tesseract-BP-OSD", short: "[O] BP-OSD", color: "#008080", shape: "s", dash: [], lw: 2.6 },
-    { id: "O+", label: "[O+] Tesseract BP-OSD+", short: "[O+] BP-OSD+", color: "#D97706", shape: "P", dash: [], lw: 2.6 }
+    { id: "O", label: "[O] Multi-Pass BP-OSD", short: "[O] MP-BP-OSD", color: "#0284C7", shape: "o", dash: [4, 2], lw: 2.1 },
+    { id: "E", label: "[E] BP-EOSD", short: "[E] BP-EOSD", color: "#008080", shape: "s", dash: [], lw: 2.6 },
+    { id: "E*", label: "[E*] BP-EOSD*", short: "[E*] BP-EOSD*", color: "#D97706", shape: "P", dash: [], lw: 2.6 }
   ];
 
   const LOW_STAT_NOTE = "hollow: <5 errors; \u25bc: 0 errors, 95% upper bound";
@@ -90,9 +90,9 @@
 
   const STAGE_COLORS = {
     stage1_bp: { color: "#1E8E3E", label: "Pass 0+1: BP converged" },
-    stage1_osd: { color: "#1967D2", label: "OSD post-processing" },
-    stage2: { color: "#F59E0B", label: "Stage 2: Mono BP-OSD" },
-    stage3: { color: "#DC2626", label: "Stage 3: Tesseract Fallback" }
+    stage1_osd: { color: "#1967D2", label: "Ensemble OSD post-processing" },
+    stage2: { color: "#F59E0B", label: "Stage 2: Mono BP-EOSD" },
+    stage3: { color: "#DC2626", label: "Stage 3: Tesseract A* Fallback" }
   };
 
   function formatSci(val, digits = 2) {
@@ -555,19 +555,19 @@
         : mode === "cc_scaling" || mode === "bb_psweep"
         ? Array.isArray(p.decoders)
           ? Array.from(new Set(p.decoders.filter((d) => SCALING_DEC_ORDER.includes(d))))
-          : ["B", "G", "M", "R", "P", "O", "O+", "L"]
+          : ["B", "G", "M", "R", "O", "E", "E*", "L"]
         : Array.isArray(p.decoders)
         ? Array.from(new Set(p.decoders.filter((d) => DEC_ORDER.includes(d))))
-        : ["B", "G", "M", "P", "O", "O+", "R", "T", "L"];
+        : ["B", "G", "M", "O", "E", "E*", "R", "T", "L"];
 
-    let stageDecoder = "O";
-    if (Array.isArray(p.decoders) && (p.decoders.includes("O+") || p.decoders.includes("O"))) {
-      stageDecoder = p.decoders.includes("O+") ? "O+" : "O";
-    } else if (activeCodes.some((t) => byKey && byKey[`${t}__O+`] && byKey[`${t}__O+`].telemetry_ok)) {
-      stageDecoder = "O+";
+    let stageDecoder = "E";
+    if (Array.isArray(p.decoders) && (p.decoders.includes("E*") || p.decoders.includes("E"))) {
+      stageDecoder = p.decoders.includes("E*") ? "E*" : "E";
+    } else if (activeCodes.some((t) => byKey && byKey[`${t}__E*`] && byKey[`${t}__E*`].telemetry_ok)) {
+      stageDecoder = "E*";
     }
-    if (stageDecoder === "O+" && !activeCodes.some((t) => byKey && byKey[`${t}__O+`] && byKey[`${t}__O+`].telemetry_ok)) {
-      stageDecoder = "O";
+    if (stageDecoder === "E*" && !activeCodes.some((t) => byKey && byKey[`${t}__E*`] && byKey[`${t}__E*`].telemetry_ok)) {
+      stageDecoder = "E";
     }
 
     const resolvedPreset = (p.preset === "unified" ? "color_codes" : p.preset) || null;
@@ -575,20 +575,20 @@
     let plotTitle = p.title || "";
     if (!plotTitle) {
       if (mode === "cc_scaling") {
-        plotTitle = "Superdense Color Codes (d = 3 .. 23, p = 0.001) · [B], [G], [M], [R], [P], [O], [O+], [L] (No Telescopic)";
+        plotTitle = "Superdense Color Codes (d = 3 .. 23, p = 0.001) · [B], [G], [M], [R], [O], [E], [E*], [L] (No Telescopic)";
       } else if (mode === "bb_psweep") {
         plotTitle =
           bbCode === "bb_d12_gross"
-            ? "Gross Code [[144, 12, 12]] (d = 12, p = 0.001..0.005) · [B], [G], [M], [R], [P], [O], [O+], [L]"
-            : "Bivariate Bicycle [[72, 12, 6]] (d = 6, p = 0.001..0.005) · [B], [G], [M], [R], [P], [O], [O+], [L]";
+            ? "Gross Code [[144, 12, 12]] (d = 12, p = 0.001..0.005) · [B], [G], [M], [R], [O], [E], [E*], [L]"
+            : "Bivariate Bicycle [[72, 12, 6]] (d = 6, p = 0.001..0.005) · [B], [G], [M], [R], [O], [E], [E*], [L]";
       } else if (mode === "stage_breakdown") {
-        const decLbl = stageDecoder === "O+" ? "[O+] Tesseract BP-OSD+" : "[O] Tesseract-BP-OSD";
+        const decLbl = stageDecoder === "E*" ? "[E*] BP-EOSD*" : "[E] BP-EOSD";
         plotTitle =
           family === "all"
             ? `Stage Shot-Flow & CPU Time Breakdown (${decLbl}) · All Code Families`
             : `Stage Shot-Flow & CPU Time Breakdown (${decLbl}) · Color Codes (d = 5 .. 23)`;
       } else if (mode === "round_sweep") {
-        plotTitle = rsCfg.title || "Round-Count Sweep ([B], [M], [O], [O+])";
+        plotTitle = rsCfg.title || "Round-Count Sweep ([B], [M], [E], [E*])";
       } else if (mode === "size_scaling") {
         plotTitle = ssCfg.title || "Circuit Size Scaling: (a) LER vs Reference & (b) Decode CPU Time";
       } else if (family === "bb") {
@@ -790,12 +790,12 @@
                 "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
                 "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"
               ].filter((c) => circuitsMap[c]);
-              state.activeDecoders = ["B", "G", "M", "R", "P", "O", "O+", "L"];
+              state.activeDecoders = ["B", "G", "M", "R", "O", "E", "E*", "L"];
             } else if (m.id === "bb_psweep") {
               state.family = "bb";
               state.bbCode = state.bbCode || "bb_d6";
               state.activeCodes = [state.bbCode];
-              state.activeDecoders = ["B", "G", "M", "R", "P", "O", "O+", "L"];
+              state.activeDecoders = ["B", "G", "M", "R", "O", "E", "E*", "L"];
             } else if (m.id === "round_sweep") {
               state.family = rsCfg.family || "";
               state.preset = rsCfg.preset_id || "";
@@ -814,7 +814,7 @@
               if (state.activeCodes.length === 0) {
                 state.activeCodes = ["cc_d5", "cc_d7", "cc_d9"].filter((c) => circuitsMap[c]);
               }
-              state.activeDecoders = ["B", "G", "M", "P", "O", "O+", "R", "T", "L"];
+              state.activeDecoders = ["B", "G", "M", "O", "E", "E*", "R", "T", "L"];
             }
             renderToolbar();
             draw();
@@ -1072,7 +1072,7 @@
           return r && !r.timing_only && !r.projected && r.time_per_round > 0 && r.ler > 0;
         });
       const hasStageTelemetry = (c) =>
-        Boolean((byKey[`${c}__O+`] && byKey[`${c}__O+`].telemetry_ok) || (byKey[`${c}__O`] && byKey[`${c}__O`].telemetry_ok));
+        Boolean((byKey[`${c}__E*`] && byKey[`${c}__E*`].telemetry_ok) || (byKey[`${c}__E`] && byKey[`${c}__E`].telemetry_ok));
       const dedupeList = (arr) => Array.from(new Set(arr));
       const activeFamily =
         state.family ||
@@ -1217,7 +1217,7 @@
       row2.appendChild(codeGroup);
 
       if (state.mode === "stage_breakdown") {
-        const hasOPlusStage = state.activeCodes.some((t) => byKey[`${t}__O+`] && byKey[`${t}__O+`].telemetry_ok);
+        const hasOPlusStage = state.activeCodes.some((t) => byKey[`${t}__E*`] && byKey[`${t}__E*`].telemetry_ok);
         if (hasOPlusStage) {
           const decGroup = document.createElement("div");
           decGroup.className = "tviz-toolbar-row";
@@ -1226,11 +1226,11 @@
           decLbl.textContent = "Decoder:";
           decGroup.appendChild(decLbl);
           [
-            { id: "O+", label: "[O+] BP-OSD+" },
-            { id: "O", label: "[O] BP-OSD" }
+            { id: "E*", label: "[E*] BP-EOSD*" },
+            { id: "E", label: "[E] BP-EOSD" }
           ].forEach((dOpt) => {
             const dm = dataset.decoders[dOpt.id];
-            const isAct = (state.stageDecoder || "O") === dOpt.id;
+            const isAct = (state.stageDecoder || "E") === dOpt.id;
             const pill = document.createElement("button");
             pill.className = "tviz-pill dec-pill" + (isAct ? " active" : "");
             if (dm) {
@@ -1292,12 +1292,12 @@
               ? "[G] Gari Tesseract"
               : dId === "M"
               ? "[M] MP-Tess"
-              : dId === "P"
-              ? "[P] Pure MP-OSD"
               : dId === "O"
-              ? "[O] BP-OSD"
-              : dId === "O+"
-              ? "[O+] BP-OSD+"
+              ? "[O] MP-BP-OSD"
+              : dId === "E"
+              ? "[E] BP-EOSD"
+              : dId === "E*"
+              ? "[E*] BP-EOSD*"
               : dId === "R"
               ? "[R] Relay"
               : dId === "T"
@@ -1371,7 +1371,7 @@
         });
       } else {
         state.activeCodes.forEach((cTag) => {
-          const decs = state.mode === "stage_breakdown" ? [state.stageDecoder || "O"] : state.activeDecoders;
+          const decs = state.mode === "stage_breakdown" ? [state.stageDecoder || "E"] : state.activeDecoders;
           decs.forEach((dId) => {
             const r = byKey[`${cTag}__${dId}`];
             if (r) activeRecs.push(r);
@@ -1592,11 +1592,11 @@
       // Title & Plot Description
       ctx.fillStyle = "#202124";
       ctx.font = "600 12.2px 'Google Sans', 'DM Sans', sans-serif";
-      const chainLabel = ["B", "G", "M", "O"]
+      const chainLabel = ["B", "G", "M", "O", "E", "E*"]
         .filter((d) => state.activeDecoders.includes(d))
         .map((d) => `[${d}]`)
         .join(" -> ");
-      const extActive = ["P", "R", "T", "L"].filter((d) => state.activeDecoders.includes(d)).map((d) => `[${d}]`);
+      const extActive = ["R", "T", "L"].filter((d) => state.activeDecoders.includes(d)).map((d) => `[${d}]`);
       const extSuffix = extActive.length > 0 ? ` · Standalone: ${extActive.join(", ")}` : "";
       const titleStr =
         state.yNorm === "per_logical"
@@ -1655,14 +1655,14 @@
         });
       });
 
-      // Draw arrows ONLY along our decoders [B] -> [G] -> [M] -> [O] -> [O+] (never [R], [T], or [L])
+      // Draw arrows ONLY along our decoders [B] -> [G] -> [M] -> [O] -> [E] -> [E*] (never [R], [T], or [L])
       state.activeCodes.forEach((cTag) => {
-        const chainIds = ["B", "G", "M", "O", "O+"].filter((d) => {
+        const chainIds = ["B", "G", "M", "O", "E", "E*"].filter((d) => {
           if (!state.activeDecoders.includes(d)) return false;
           const rec = byKey[`${cTag}__${d}`];
           return !shouldOmitTradeoffPoint(cTag, rec);
         });
-        const chainColors = { B: "#202124", G: "#1967D2", M: "#008080", O: "#008080", "O+": "#D97706" };
+        const chainColors = { B: "#202124", G: "#1967D2", M: "#0284C7", O: "#008080", E: "#008080", "E*": "#D97706" };
         for (let i = 0; i < chainIds.length - 1; i++) {
           const r0 = byKey[`${cTag}__${chainIds[i]}`];
           const r1 = byKey[`${cTag}__${chainIds[i + 1]}`];
@@ -1773,10 +1773,10 @@
             }
           }
 
-          // Badge letter (offset [P], [R], [T], [L] to the left; [O+] below-right to separate from [O])
-          const isExt = dId === "P" || dId === "R" || dId === "T" || dId === "L";
+          // Badge letter (offset [O], [R], [T], [L] to the left; [E*] below-right to separate from [E])
+          const isExt = dId === "O" || dId === "R" || dId === "T" || dId === "L";
           const bx = cx + (isExt ? -10 : 10);
-          const by = cy + (dId === "T" || dId === "L" || dId === "O+" ? 10 : -10);
+          const by = cy + (dId === "T" || dId === "L" || dId === "E*" ? 10 : -10);
           const badgeR = dId.length > 1 ? 8.2 : 7.2;
           ctx.fillStyle = r.ring_color;
           ctx.beginPath();
@@ -1958,7 +1958,7 @@
         }
       });
 
-      if (decId !== "O" && decId !== "O+" && fitPts.length >= 2) {
+      if (decId !== "E" && decId !== "E*" && fitPts.length >= 2) {
         const n = fitPts.length;
         const mx = fitPts.reduce((a, p) => a + p[0], 0) / n;
         const my = fitPts.reduce((a, p) => a + p[1], 0) / n;
@@ -2062,8 +2062,8 @@
       ctx.textBaseline = "bottom";
       ctx.fillText(
         isLogical
-          ? (ssCfg.panel_a_logical || "(a) Per-Logical LER (÷k) vs. Circuit Size (±1σ · AQ vs. [O] / [O+])")
-          : (ssCfg.panel_a_block || "(a) Block LER per Round vs. Circuit Size (±1σ · AQ vs. [O] / [O+])"),
+          ? (ssCfg.panel_a_logical || "(a) Per-Logical LER (÷k) vs. Circuit Size (±1σ · AQ vs. [E] / [E*])")
+          : (ssCfg.panel_a_block || "(a) Block LER per Round vs. Circuit Size (±1σ · AQ vs. [E] / [E*])"),
         padL,
         topY0 - 4
       );
@@ -2130,7 +2130,7 @@
         if (pts.length > 1) {
           ctx.save();
           ctx.strokeStyle = s.color;
-          ctx.lineWidth = s.id === "O" || s.id === "O+" ? 2.6 : 2.1;
+          ctx.lineWidth = s.id === "E" || s.id === "E*" ? 2.6 : 2.1;
           ctx.setLineDash(s.dash);
           ctx.beginPath();
           pts.forEach((pt, idx) => {
@@ -2195,7 +2195,7 @@
       // Mark timing-only columns clearly on Panel (a) instead of showing an empty gap or huge UB.
       tags.forEach((t, tIdx) => {
         if (tagHasLerPoint[t]) return;
-        const probeRec = byKey[`${t}__O`] || byKey[`${t}__O+`];
+        const probeRec = byKey[`${t}__E`] || byKey[`${t}__E*`];
         if (!probeRec || !probeRec.timing_only) return;
         const px = xPosForIdx(tIdx);
         ctx.save();
@@ -2301,7 +2301,7 @@
       // -----------------------------------------------------------------------
       // PANEL (b) - BOTTOM: Decode CPU Time per Round (Measured + Projected)
       // -----------------------------------------------------------------------
-      const timeDecList = ["B", "G", "M", "R", "P", "O", "O+", "L"].filter((d) => state.activeDecoders.includes(d));
+      const timeDecList = ["B", "G", "M", "R", "O", "E", "E*", "L"].filter((d) => state.activeDecoders.includes(d));
       const timeSeriesMap = {};
       const allTimeVals = [];
       let anyTimeProj = false;
@@ -2387,7 +2387,7 @@
 
           ctx.save();
           ctx.strokeStyle = s.color;
-          ctx.lineWidth = s.id === "O" || s.id === "O+" ? 2.6 : 2.0;
+          ctx.lineWidth = s.id === "E" || s.id === "E*" ? 2.6 : 2.0;
           ctx.setLineDash(p1.isProjected || p0.isProjected || p1.isTimingProbe || p0.isTimingProbe ? [5, 3] : []);
           ctx.beginPath();
           ctx.moveTo(x0, y0);
@@ -2544,11 +2544,11 @@
       const panelW = Math.max(100, (W - padL - padR - gapMid) / 2);
       const plotH = Math.max(100, H - padT - padB);
 
-      let stageDec = state.stageDecoder || "O";
+      let stageDec = state.stageDecoder || "E";
       let tags = state.activeCodes.filter((t) => byKey[`${t}__${stageDec}`]);
-      if (tags.length === 0 && stageDec === "O+") {
-        stageDec = "O";
-        tags = state.activeCodes.filter((t) => byKey[`${t}__O`]);
+      if (tags.length === 0 && stageDec === "E*") {
+        stageDec = "E";
+        tags = state.activeCodes.filter((t) => byKey[`${t}__E`]);
       }
       if (tags.length === 0) return;
       const allCc = tags.every((t) => t.startsWith("cc_d"));
@@ -2566,7 +2566,7 @@
         }
       ];
 
-      const stageKeys = stageDec === "O+" ? ["stage1_bp", "stage1_osd", "stage2", "stage3"] : ["stage1_bp", "stage1_osd"];
+      const stageKeys = stageDec === "E*" ? ["stage1_bp", "stage1_osd", "stage2", "stage3"] : ["stage1_bp", "stage1_osd"];
 
       panels.forEach((p) => {
         ctx.fillStyle = "#202124";
@@ -2877,7 +2877,7 @@
             ctx.lineTo(pts[idx].x, mapYTop(pts[idx].lo));
           }
           ctx.closePath();
-          ctx.fillStyle = hexToRgba(s.color, s.id === "O" ? 0.19 : 0.13);
+          ctx.fillStyle = hexToRgba(s.color, s.id === "E" ? 0.19 : 0.13);
           ctx.fill();
           ctx.restore();
         });
@@ -3127,7 +3127,7 @@
           }
           ctx.closePath();
         }
-        ctx.fillStyle = hexToRgba(s.color, s.id === "O" ? 0.18 : 0.13);
+        ctx.fillStyle = hexToRgba(s.color, s.id === "E" ? 0.18 : 0.13);
         ctx.fill();
         ctx.restore();
       });
@@ -3251,8 +3251,8 @@
         legendPos: "top-left",
         topTitle: (isLog) =>
           isLog
-            ? "(a) Per-Logical LER per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [P], [O], [O+], [L])"
-            : "(a) Logical Error Rate per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [P], [O], [O+], [L])",
+            ? "(a) Per-Logical LER per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [O], [E], [E*], [L])"
+            : "(a) Logical Error Rate per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [O], [E], [E*], [L])",
         botTitle: "(b) Decode CPU Time per Round (seconds) vs. Distance d (Hollow + Dashed = <=64-Shot Timing Estimates at d>=15)",
         xLabel: `Code Distance d (Superdense Color Code Z-Memory, r = d, d=${minD}..${maxD})`,
         xTicks: distances.map((d) => ({ val: d, label: `d=${d}` })),
@@ -3321,7 +3321,7 @@
     }
 
     function drawRoundSweep(ctx, W, H) {
-      const decColors = { B: "#202124", M: "#1967D2", O: "#008080", "O+": "#D97706" };
+      const decColors = { B: "#202124", M: "#1967D2", O: "#0284C7", E: "#008080", "E*": "#D97706" };
       const viewConfigs = getViewConfigs(dataset);
       const rsCfg = viewConfigs.round_sweep || {};
       const rsDecOrder = Array.isArray(rsCfg.decoders) ? rsCfg.decoders : ROUND_SWEEP_DEC_ORDER;

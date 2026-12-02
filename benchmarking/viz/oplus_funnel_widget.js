@@ -1,7 +1,7 @@
 /* ==========================================================================
    Module: oplus_funnel_widget
-   Interactive [O+] Three-Stage Shot Funnel & Stage Share Explorer for
-   benchmarking/viz/explorer.html.
+   Interactive [E*] BP-EOSD* Three-Stage Shot Funnel & Stage Share Explorer
+   for benchmarking/viz/explorer.html.
 
    Reads telemetry records dynamically from window.TESSERACT_VIZ_DATASETS so
    the tab adapts automatically across public-only and full datasets.
@@ -332,7 +332,7 @@
     const circuits = dataset.circuits || {};
     const oMap = {};
     records.forEach((r) => {
-      if (r && r.decoder_id === "O") {
+      if (r && r.decoder_id === "E") {
         oMap[`${r.tag}__${r.p}`] = r;
       }
     });
@@ -340,7 +340,7 @@
     const seen = {};
     const rows = [];
     records.forEach((r) => {
-      if (!r || r.decoder_id !== "O+") return;
+      if (!r || r.decoder_id !== "E*") return;
       if (r.stage1_bp_shots_pct === null || r.stage1_bp_shots_pct === undefined) return;
       const key = `${r.tag}__${r.p}`;
       if (seen[key]) return;
@@ -459,7 +459,7 @@
     parts.push(`<text x="${x0}" y="${y0 - 5}" font-size="11" fill="#475569">100% (${fmtNum(row.telemShots)})</text>`);
     parts.push(ribbon(x0 + w0, y0, y3, x1, y0, y3, "#94a3b8", 0.28));
 
-    parts.push(`<text x="${x1}" y="${y0 - 18}" font-size="12" font-weight="700" fill="#0f172a">Stage 1: Base [O]</text>`);
+    parts.push(`<text x="${x1}" y="${y0 - 18}" font-size="12" font-weight="700" fill="#0f172a">Stage 1: Base [E]</text>`);
     parts.push(`<text x="${x1}" y="${y0 - 5}" font-size="11" fill="#475569">${s1Title}</text>`);
     if (aBP > 0) parts.push(`<rect x="${x1}" y="${y0}" width="${w1}" height="${aBP}" fill="${COLORS.s1bp}" />`);
     if (aOSD > 0) parts.push(`<rect x="${x1}" y="${y1}" width="${w1}" height="${aOSD}" fill="${COLORS.s1osd}" />`);
@@ -527,7 +527,7 @@
     const dataset = window.TESSERACT_VIZ_DATASETS || window.TESSERACT_DATASETS || {};
     const allRows = buildTelemetryRows(dataset);
     if (allRows.length === 0) {
-      container.innerHTML = `<div style="padding:24px;color:#b91c1c;font-family:monospace;">No [O+] stage telemetry found in TESSERACT_VIZ_DATASETS.</div>`;
+      container.innerHTML = `<div style="padding:24px;color:#b91c1c;font-family:monospace;">No [E*] BP-EOSD* stage telemetry found in TESSERACT_VIZ_DATASETS.</div>`;
       return { cleanup() {} };
     }
 
@@ -564,13 +564,13 @@
           </div>
           <div class="ofun-metrics">
             <span>Telem. Shots: <strong id="ofun-shots"></strong></span>
-            <span>Errors ([O] -> [O+]): <strong id="ofun-errs"></strong></span>
+            <span>Errors ([E] -> [E*]): <strong id="ofun-errs"></strong></span>
             <span>LER Gain: <strong class="gain" id="ofun-gain"></strong></span>
-            <span>CPU Cost vs [O]: <strong id="ofun-cost"></strong></span>
+            <span>CPU Cost vs [E]: <strong id="ofun-cost"></strong></span>
           </div>
         </div>
         <div class="ofun-funnel-card">
-          <svg id="ofun-svg" viewBox="0 0 860 172" role="img" aria-label="[O+] Three-Stage Shot Funnel"></svg>
+          <svg id="ofun-svg" viewBox="0 0 860 172" role="img" aria-label="[E*] BP-EOSD* Three-Stage Shot Funnel"></svg>
         </div>
         <div class="ofun-bars-grid">
           <div class="ofun-bar-card">
@@ -587,8 +587,8 @@
           <span style="font-weight:700;">All Telemetry Circuits (click any row to inspect funnel)</span>
           <div class="ofun-legend-items">
             <span><span class="ofun-swatch" style="background:${COLORS.s1bp}"></span>S1 BP</span>
-            <span><span class="ofun-swatch" style="background:${COLORS.s1osd}"></span>S1 OSD</span>
-            <span><span class="ofun-swatch" style="background:${COLORS.s2}"></span>Stage 2 BP-OSD</span>
+            <span><span class="ofun-swatch" style="background:${COLORS.s1osd}"></span>S1 Ensemble OSD</span>
+            <span><span class="ofun-swatch" style="background:${COLORS.s2}"></span>Stage 2 BP-EOSD</span>
             <span><span class="ofun-swatch" style="background:${COLORS.s3}"></span>Stage 3 (A* + O60)</span>
           </div>
         </div>
@@ -681,8 +681,8 @@
         `S1: ${(active.cpu[0] + active.cpu[1]).toFixed(1)}% | S2: ${active.cpu[2].toFixed(1)}% | S3: ${active.cpu[3].toFixed(1)}%`;
 
       container.querySelector("#ofun-rule-note").innerHTML = active.allowMono
-        ? `<strong>Monolithic-Enabled Path (&le; 4 MiB dense RREF):</strong> Stage 1 flags every non-BP-converged shot (<code>lc != 0</code>). Stage 2 checks single-pass monolithic BP-OSD (<code>max_iter&ge;20, O16/W2</code>), resolving ${(active.s2 / Math.max(1e-9, active.s2 + active.s3) * 100).toFixed(1)}% of suspects before Stage 3 cascades remaining disagreements/<code>lc==1</code> ambiguity to monolithic <code>TesseractDecoder</code> A* (<code>pqlimit=25k</code>) &rarr; two-pass A* (<code>50k</code>) &rarr; deep BP-OSD (<code>O60</code>).`
-        : `<strong>Large-DEM Two-Pass Path (&gt; 4 MiB dense RREF):</strong> Stage 1 fast-exits confident OSD shots (<code>S1 OSD = ${active.s1osd.toFixed(2)}%</code>) and escalates only <code>lc == 1</code> near-ties. Stage 2 checks alternate-seed two-pass BP-OSD (<code>max_iter&ge;40, O30/W2</code>), escalating only <code>dis12</code> disagreements to two-pass A* (<code>pqlimit=50k</code>) &rarr; deep BP-OSD (<code>O60</code>).`;
+        ? `<strong>Monolithic-Enabled Path (&le; 4 MiB dense RREF):</strong> Stage 1 (BP-EOSD) flags every non-BP-converged shot (<code>lc != 0</code>). Stage 2 checks single-pass monolithic BP-EOSD (<code>max_iter&ge;20, O16/W2</code>), resolving ${(active.s2 / Math.max(1e-9, active.s2 + active.s3) * 100).toFixed(1)}% of suspects before Stage 3 cascades remaining disagreements/<code>lc==1</code> ambiguity to monolithic <code>TesseractDecoder</code> A* (<code>pqlimit=25k</code>) &rarr; two-pass A* (<code>50k</code>) &rarr; deep BP-EOSD (<code>O60</code>).`
+        : `<strong>Large-DEM Two-Pass Path (&gt; 4 MiB dense RREF):</strong> Stage 1 (BP-EOSD) fast-exits confident ensemble OSD shots (<code>S1 OSD = ${active.s1osd.toFixed(2)}%</code>) and escalates only <code>lc == 1</code> near-ties. Stage 2 checks alternate-seed two-pass BP-EOSD (<code>max_iter&ge;40, O30/W2</code>), escalating only <code>dis12</code> disagreements to two-pass A* (<code>pqlimit=50k</code>) &rarr; deep BP-EOSD (<code>O60</code>).`;
 
       // Comparison rows table
       const tableEl = container.querySelector("#ofun-table");

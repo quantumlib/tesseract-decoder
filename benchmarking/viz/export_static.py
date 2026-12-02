@@ -118,9 +118,9 @@ DECODER_META: Dict[str, Dict[str, Any]] = {
     "B": _dec("B", "baseline", "[B] Baseline Tesseract", "[B] Baseline Tesseract (beam 20)", "#111111"),
     "G": _dec("G", "gari", "[G] Gari Tesseract", "[G] Gari Tesseract (Gari DEM + detector orders, beam 5)", "#108000"),
     "M": _dec("M", "multipass_tesseract", "[M] Multi-Pass Tesseract", "[M] Multi-Pass Tesseract (2 passes, beam 20, 21 orders)", "#0055cc"),
-    "P": _dec("P", "pure_mp_bposd", "[P] Pure MP BP-OSD", "[P] Pure MP BP-OSD (2-pass O10/W2, no relay/traj)", "#0284c7", (-10, -10)),
-    "O": _dec("O", "mp_bp_osd", "[O] Tesseract-BP-OSD", "[O] Tesseract-BP-OSD (2-pass BP + OSD)", "#008080"),
-    "O+": _dec("O+", "mp_bp_osd_plus", "[O+] Tesseract BP-OSD+", "[O+] Tesseract BP-OSD+ (BP-OSD + Tesseract fallback)", "#d97706", (10, -10)),
+    "O": _dec("O", "pure_mp_bposd", "[O] Multi-Pass BP-OSD", "[O] Multi-Pass BP-OSD (2-pass BP + local OSD-CS10)", "#0284c7", (-10, -10)),
+    "E": _dec("E", "mp_bp_osd", "[E] BP-EOSD", "[E] BP-EOSD (2-pass BP + relay/ensemble OSD)", "#008080"),
+    "E*": _dec("E*", "mp_bp_osd_plus", "[E*] BP-EOSD*", "[E*] BP-EOSD* (BP-EOSD + A* cascade)", "#d97706", (10, -10)),
     "R": _dec("R", "relay_bp", "[R] Relay-BP", "[R] Relay-BP (external, relay_bp)", "#e66100"),
     "T": _dec("T", "telescoping_bp", "[T] Telescoping-BP", "[T] Telescoping-BP (external, preset_balanced)", "#7b3f00"),
     "L": _dec("L", "ldpc_bposd", "[L] LDPC BP-OSD", "[L] LDPC BP-OSD (stimbposd, osd_cs order 10)", "#8e24aa", (-10, 10)),
@@ -406,13 +406,35 @@ _EXTRA_FAMILIES: Dict[str, Dict[str, Any]] = {}
 # None and nothing is plotted for it.
 # -----------------------------------------------------------------------------
 
+DECODER_KEY_TO_ID: Dict[str, str] = {
+    "baseline": "B",
+    "gari": "G",
+    "multipass_tesseract": "M",
+    "pure_mp_bposd": "O",
+    "mp_bp_osd": "E",
+    "tesseract_bp_osd": "E",
+    "bp_eosd": "E",
+    "tesseract_bp_eosd": "E",
+    "mp_bp_osd_plus": "E*",
+    "tesseract_bposd_plus": "E*",
+    "bp_eosd_star": "E*",
+    "tesseract_bp_eosd_star": "E*",
+    "relay_bp": "R",
+    "telescoping_bp": "T",
+    "ldpc_bposd": "L",
+    "aq_baseline": "AQ",
+    "ext_ref": "H",
+}
+
 DECODER_CODE_TO_ID: Dict[str, str] = {
     "[B]": "B",
     "[G]": "G",
     "[M]": "M",
-    "[P]": "P",
-    "[O]": "O",
-    "[O+]": "O+",
+    "[P]": "O",
+    "[O]": "E",
+    "[E]": "E",
+    "[O+]": "E*",
+    "[E*]": "E*",
     "[R]": "R",
     "[T]": "T",
     "[L]": "L",
@@ -421,25 +443,17 @@ DECODER_CODE_TO_ID: Dict[str, str] = {
     "B": "B",
     "G": "G",
     "M": "M",
-    "P": "P",
-    "O": "O",
-    "O+": "O+",
+    "P": "O",
+    "O": "E",
+    "E": "E",
+    "O+": "E*",
+    "E*": "E*",
     "R": "R",
     "T": "T",
     "L": "L",
     "AQ": "AQ",
     "H": "H",
-    "baseline": "B",
-    "gari": "G",
-    "multipass_tesseract": "M",
-    "pure_mp_bposd": "P",
-    "mp_bp_osd": "O",
-    "mp_bp_osd_plus": "O+",
-    "tesseract_bposd_plus": "O+",
-    "relay_bp": "R",
-    "telescoping_bp": "T",
-    "ldpc_bposd": "L",
-    "ext_ref": "H",
+    **DECODER_KEY_TO_ID,
 }
 
 TAG_ALIASES: Dict[str, str] = {
@@ -488,7 +502,7 @@ def _stage_fields(row: Dict[str, Any], dec_id: str) -> Dict[str, Any]:
     out: Dict[str, Any] = {k: None for k in STAGE_KEYS}
     out["telemetry_ok"] = False
     sb = row.get("stage_breakdown")
-    if dec_id not in ("O", "O+") or not isinstance(sb, dict):
+    if dec_id not in ("E", "E*") or not isinstance(sb, dict):
         return out
 
     same_run = bool(sb.get("telemetry_same_run_as_headline"))
@@ -504,7 +518,7 @@ def _stage_fields(row: Dict[str, Any], dec_id: str) -> Dict[str, Any]:
     s1_bp = _first(sb, "pct_shots_resolved_stage1_bp", "pct_shots_stage1_bp")
     if s1_bp is None:
         return out
-    is_plus = dec_id == "O+"
+    is_plus = dec_id == "E*"
     s2_res = (_first(sb, "pct_shots_resolved_stage2") or 0.0) if is_plus else 0.0
     s3_res = (_first(sb, "pct_shots_resolved_stage3", "pct_shots_stage3") or 0.0) if is_plus else 0.0
     s1_osd = _first(sb, "pct_shots_resolved_stage1_osd")
@@ -583,15 +597,21 @@ def _err_bars(f: int, n: int, r: int, k: int) -> Dict[str, float]:
 
 
 def _resolve_dec_id(row: Dict[str, Any]) -> Optional[str]:
-    raw_dc = row.get("decoder_code")
-    if raw_dc is not None and str(raw_dc) not in DECODER_CODE_TO_ID:
-        return None
     dec_id: Optional[str] = None
-    for k in ("decoder_code", "decoder_id", "decoder_key", "mode"):
+    for k in ("decoder_key", "mode"):
         val = row.get(k)
-        if val is not None and str(val) in DECODER_CODE_TO_ID:
-            dec_id = DECODER_CODE_TO_ID[str(val)]
+        if val is not None and str(val) in DECODER_KEY_TO_ID:
+            dec_id = DECODER_KEY_TO_ID[str(val)]
             break
+    if dec_id is None:
+        raw_dc = row.get("decoder_code")
+        if raw_dc is not None and str(raw_dc) not in DECODER_CODE_TO_ID:
+            return None
+        for k in ("decoder_code", "decoder_id"):
+            val = row.get(k)
+            if val is not None and str(val) in DECODER_CODE_TO_ID:
+                dec_id = DECODER_CODE_TO_ID[str(val)]
+                break
     if dec_id is None:
         return None
     if dec_id == "M":
@@ -683,7 +703,7 @@ def _enrich_single_row(
         "edge_color": cmeta["edge_color"],
         "decoder_id": dec_id,
         "decoder_code": f"[{dec_id}]",
-        "mode": dmeta["code_key"] if dec_id == "O+" else (row.get("mode") or dmeta["code_key"]),
+        "mode": dmeta["code_key"] if dec_id == "E*" else (row.get("mode") or dmeta["code_key"]),
         "decoder_short": dec_short,
         "decoder_legend": dec_legend,
         "ring_color": dmeta["ring_color"],
@@ -930,22 +950,22 @@ def _build_basis_groups(
             if not tags:
                 continue
             tags_sorted = sorted(tags, key=lambda t: (CIRCUIT_META[t].get("iter") or 0, CIRCUIT_META[t].get("n") or 0, t))
-            dec_order_all = ["AQ", "H", "O+", "O", "M", "R", "G", "B", "L"]
+            dec_order_all = ["AQ", "H", "E*", "E", "O", "M", "R", "G", "B", "L"]
             present_decs = [d for d in dec_order_all if any((t, d) in by_key for t in tags_sorted)] or [
-                "AQ", "O+", "O", "M", "R", "G", "B", "L"
+                "AQ", "E*", "E", "O", "M", "R", "G", "B", "L"
             ]
             has_ref = "H" in present_decs
             tradeoff_tags = [
                 t for t in tags_sorted
                 if any(
                     (t, d) in by_key and not by_key[(t, d)].get("timing_only") and by_key[(t, d)].get("time_per_round")
-                    for d in ("B", "G", "M", "O", "O+", "R", "T", "L")
+                    for d in ("B", "G", "M", "O", "E", "E*", "R", "T", "L")
                 )
             ]
             tradeoff_decs = [
-                d for d in ["B", "G", "M", "O", "O+", "R", "T", "L"]
+                d for d in ["B", "G", "M", "O", "E", "E*", "R", "T", "L"]
                 if any((t, d) in by_key for t in tradeoff_tags)
-            ] or ["B", "G", "M", "O", "O+", "R", "T", "L"]
+            ] or ["B", "G", "M", "O", "E", "E*", "R", "T", "L"]
             bases_list.append({
                 "basis": basis_code,
                 "label": f"{basis_code}-Basis",
@@ -996,10 +1016,10 @@ def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dic
             p_seam = info.get("p_seam")
             r_val = CIRCUIT_META[tags_sorted[0]].get("r") or 16
             meta_str = f"p = {p_val}, " + (f"p_seam = {p_seam}, " if p_seam is not None else "") + f"R = {r_val}"
-            dec_order_all = ["AQ", "H", "O+", "O", "M", "R", "G", "B", "L"]
+            dec_order_all = ["AQ", "H", "E*", "E", "O", "M", "R", "G", "B", "L"]
             present_decs = [d for d in dec_order_all if any((t, d) in by_key for t in tags_sorted)]
             if not present_decs:
-                present_decs = ["AQ", "O+", "O", "M", "R", "G", "B", "L"]
+                present_decs = ["AQ", "E*", "E", "O", "M", "R", "G", "B", "L"]
             dec_labels: Dict[str, Dict[str, str]] = {}
             for d_id in present_decs:
                 for t in tags_sorted:
@@ -1019,8 +1039,8 @@ def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dic
                 "family": fam,
                 "tab_label": f"{fam_short}" if has_ref else f"{fam_short} vs AQ",
                 "title": f"{fam_short}: (a) LER vs {ref_phrase} & (b) Decode CPU Time",
-                "panel_a_block": f"(a) {fam_short} Block LER per Round vs. Circuit Size (±1σ · {ref_phrase} vs. [O] / [O+])",
-                "panel_a_logical": f"(a) {fam_short} Per-Logical LER (÷k) vs. Circuit Size (±1σ · {ref_phrase} vs. [O] / [O+])",
+                "panel_a_block": f"(a) {fam_short} Block LER per Round vs. Circuit Size (±1σ · {ref_phrase} vs. [E] / [E*])",
+                "panel_a_logical": f"(a) {fam_short} Per-Logical LER (÷k) vs. Circuit Size (±1σ · {ref_phrase} vs. [E] / [E*])",
                 "x_axis_label": f"{fam_short} Circuit Size ({meta_str})",
                 "tags": tags_sorted,
                 "det_counts": det_counts,
@@ -1038,7 +1058,7 @@ def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dic
                 t for t in tags_sorted
                 if any(
                     (t, d) in by_key and not by_key[(t, d)].get("timing_only") and not by_key[(t, d)].get("reference_only") and by_key[(t, d)].get("time_per_round")
-                    for d in ("B", "G", "M", "O", "O+", "R", "T", "L")
+                    for d in ("B", "G", "M", "O", "E", "E*", "R", "T", "L")
                 )
             ]
             quick_groups.append({"family": fam, "label": f"All {fam_short}", "codes": non_timing_tags or tags_sorted})
@@ -1062,11 +1082,11 @@ def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dic
                     "preset_id": f"{stem_prefix}_rsweep",
                     "family": fam,
                     "tab_label": f"{fam_short} Round Sweep",
-                    "title": f"{fam_short} Round Sweep ([B], [M], [O], [O+])",
+                    "title": f"{fam_short} Round Sweep ([B], [M], [E], [E*])",
                     "groups": rgroups,
                     "tags": ordered_tags,
                     "quick_groups": fam_qgroups,
-                    "decoders": ["B", "M", "O", "O+"],
+                    "decoders": ["B", "M", "E", "E*"],
                 }
                 view_aliases[f"{stem_prefix}_rsweep"] = "round_sweep"
             quick_groups.extend(fam_qgroups)
@@ -1167,15 +1187,15 @@ def _internal_presets(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> List[Dic
         stem_prefix, fam_short = fam_ids[fam]
         if info.get("has_aq") or info.get("has_iter") or info.get("has_ref"):
             tags_sorted = sorted(tags, key=lambda t: (CIRCUIT_META[t].get("iter") or 0, CIRCUIT_META[t].get("n") or 0, t))
-            dec_order_all = ["AQ", "H", "O+", "O", "M", "R", "G", "B", "L"]
+            dec_order_all = ["AQ", "H", "E*", "E", "O", "M", "R", "G", "B", "L"]
             present_decs = [d for d in dec_order_all if any((t, d) in by_key for t in tags_sorted)]
             if not present_decs:
-                present_decs = ["AQ", "O+", "O", "M", "R", "G", "B", "L"]
+                present_decs = ["AQ", "E*", "E", "O", "M", "R", "G", "B", "L"]
             has_ref = "H" in present_decs
             presets.append({
                 "id": stem_prefix,
                 "label": fam_short if has_ref else f"{fam_short} vs AlphaQubit",
-                "note": str(info.get("description") or f"{fam_short} circuits comparing reference decoders, [O], and [O+]."),
+                "note": str(info.get("description") or f"{fam_short} circuits comparing reference decoders, [E], and [E*]."),
                 "props": {
                     "view": "size_scaling",
                     "preset": stem_prefix,
@@ -1189,12 +1209,12 @@ def _internal_presets(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> List[Dic
                 t for t in tags_sorted
                 if any(
                     (t, d) in by_key and not by_key[(t, d)].get("timing_only") and by_key[(t, d)].get("time_per_round")
-                    for d in ("B", "G", "M", "O", "O+", "R", "T", "L")
+                    for d in ("B", "G", "M", "O", "E", "E*", "R", "T", "L")
                 )
             ]
-            tradeoff_decs = [d for d in ["B", "G", "M", "O", "O+", "R", "T", "L"] if any((t, d) in by_key for t in tradeoff_tags)]
+            tradeoff_decs = [d for d in ["B", "G", "M", "O", "E", "E*", "R", "T", "L"] if any((t, d) in by_key for t in tradeoff_tags)]
             if not tradeoff_decs:
-                tradeoff_decs = ["B", "G", "M", "O", "O+", "R", "T", "L"]
+                tradeoff_decs = ["B", "G", "M", "O", "E", "E*", "R", "T", "L"]
             if tradeoff_tags:
                 presets.append({
                     "id": f"{stem_prefix}_tradeoff",
@@ -1223,7 +1243,7 @@ def _internal_presets(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> List[Dic
                         "preset": f"{stem_prefix}_rsweep",
                         "family": fam,
                         "codes": ordered_tags,
-                        "decoders": ["B", "M", "O", "O+"],
+                        "decoders": ["B", "M", "E", "E*"],
                     },
                 })
             r_vals_present = sorted({int((CIRCUIT_META.get(t) or {}).get("r") or 0) for t in ordered_tags} - {0})
@@ -1236,13 +1256,13 @@ def _internal_presets(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> List[Dic
             presets.append({
                 "id": stem_prefix,
                 "label": f"{fam_short} Tradeoff",
-                "note": str(info.get("description") or f"{fam_short} speed-accuracy tradeoff ([B], [M], [O], [O+])."),
+                "note": str(info.get("description") or f"{fam_short} speed-accuracy tradeoff ([B], [M], [E], [E*])."),
                 "props": {
                     "view": "tradeoff",
                     "preset": stem_prefix,
                     "family": fam,
                     "codes": default_tradeoff_codes,
-                    "decoders": ["B", "M", "O", "O+"],
+                    "decoders": ["B", "M", "E", "E*"],
                     "xScale": "log",
                 },
             })
@@ -1793,7 +1813,7 @@ def plot_tradeoff_family(
     include_external: bool = True,
     legacy_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    main_chain = ["B", "G", "M", "O", "O+"]
+    main_chain = ["B", "G", "M", "O", "E", "E*"]
     external = ["R", "T"] if include_external else []
     fig, ax = plt.subplots(figsize=(12.8, 6.8), dpi=220)
     style_tradeoff_axes(ax, title)
@@ -1927,13 +1947,13 @@ def plot_tradeoff_family(
         axins.set_title("BB [[72,12,6]] cluster zoom", fontsize=8.0, fontweight="bold", color="#334155", pad=3)
         for d_id, pt in bb_pts.items():
             if 3.2e-4 <= pt["time_per_round"] <= 1.15e-2:
-                boff = {"M": (-10, -8), "T": (10, -8), "G": (-10, -9), "R": (10, 8), "O+": (10, -9)}.get(d_id, (9, 9))
+                boff = {"M": (-10, -8), "T": (10, -8), "G": (-10, -9), "R": (10, 8), "O": (-10, 9), "E*": (10, -9)}.get(d_id, (9, 9))
                 draw_point(axins, pt, cm_bb["marker"], cm_bb["fill_color"], DECODER_META[d_id]["ring_color"], d_id,
                            size=68, ring_size=155, badge_offset=boff, lw_ring=2.1, badge_fs=7.2)
         if "G" in bb_pts and "M" in bb_pts and 3.2e-4 <= bb_pts["M"]["time_per_round"] <= 1.15e-2:
             draw_arrow_segment(axins, bb_pts["G"], bb_pts["M"], color=bb_pts["M"]["ring_color"], lw=1.6, rad=-0.18)
-        if "O" in bb_pts and "O+" in bb_pts and 3.2e-4 <= bb_pts["O+"]["time_per_round"] <= 1.15e-2:
-            draw_arrow_segment(axins, bb_pts["O"], bb_pts["O+"], color=bb_pts["O+"]["ring_color"], lw=1.6, rad=-0.16)
+        if "E" in bb_pts and "E*" in bb_pts and 3.2e-4 <= bb_pts["E*"]["time_per_round"] <= 1.15e-2:
+            draw_arrow_segment(axins, bb_pts["E"], bb_pts["E*"], color=bb_pts["E*"]["ring_color"], lw=1.6, rad=-0.16)
         ax.indicate_inset_zoom(axins, edgecolor="#64748b", linewidth=0.9, alpha=0.8)
 
     dec_order = [d for d in main_chain + external if d in present_decs]
@@ -1985,7 +2005,7 @@ def _get_size_scaling_time_series(
     for idx, t in enumerate(tags):
         if idx in measured:
             out.append((idx, measured[idx][0], measured[idx][1]))
-        elif dec_id not in ("O", "O+") and len(fit_pts) >= 2 and det_counts.get(t) and idx > max(measured.keys(), default=-1):
+        elif dec_id not in ("E", "E*") and len(fit_pts) >= 2 and det_counts.get(t) and idx > max(measured.keys(), default=-1):
             xs_l = np.log([p[0] for p in fit_pts])
             ys_l = np.log([p[1] for p in fit_pts])
             slope, icpt = np.polyfit(xs_l, ys_l, 1)
@@ -2004,7 +2024,7 @@ def plot_size_scaling_vs_ref(
     legacy_names: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """2-panel circuit-size scaling figure:
-    Panel (a): LER line plot (reference series vs [O] Tesseract-BP-OSD and [O+] BP-OSD+).
+    Panel (a): LER line plot (reference series vs [E] BP-EOSD and [E*] BP-EOSD*).
     Panel (b): Decode CPU time per round line plot (measured + projected / timing probes).
     """
     ler_tags = [
@@ -2018,7 +2038,7 @@ def plot_size_scaling_vs_ref(
         )
         and any(
             (t, d) in by_key and not by_key[(t, d)].get("timing_only")
-            for d in ("O", "O+")
+            for d in ("E", "E*")
         )
     ]
     if not ler_tags:
@@ -2027,7 +2047,7 @@ def plot_size_scaling_vs_ref(
         t for t in candidate_tags
         if any(
             (t, d) in by_key and by_key[(t, d)].get("time_per_round") and float(by_key[(t, d)]["time_per_round"]) > 0
-            for d in ("B", "G", "M", "R", "O", "O+", "L")
+            for d in ("B", "G", "M", "R", "O", "E", "E*", "L")
         )
     ] or list(ler_tags)
 
@@ -2064,8 +2084,8 @@ def plot_size_scaling_vs_ref(
     if has_ref_h:
         series_cfg.append(("H", h_legend_lbl, DECODER_META["H"]["ring_color"], "^", "-."))
     series_cfg.extend([
-        ("O", "[O] Tesseract-BP-OSD", DECODER_META["O"]["ring_color"], "s", "-"),
-        ("O+", "[O+] Tesseract BP-OSD+", DECODER_META["O+"]["ring_color"], "P", "-"),
+        ("E", "[E] BP-EOSD", DECODER_META["E"]["ring_color"], "s", "-"),
+        ("E*", "[E*] BP-EOSD*", DECODER_META["E*"]["ring_color"], "P", "-"),
     ])
 
     all_y: List[float] = []
@@ -2099,8 +2119,8 @@ def plot_size_scaling_vs_ref(
         all_y += [max(1e-12, y - e) for y, e in zip(ys, es)] + [y + e for y, e in zip(ys, es)]
         ax_line.plot(
             xs_d, ys, label=label, color=color, linestyle=ls,
-            linewidth=2.5 if d_id in ("O", "O+") else 2.2,
-            zorder=6 if d_id == "O+" else (5 if d_id == "O" else 4),
+            linewidth=2.5 if d_id in ("E", "E*") else 2.2,
+            zorder=6 if d_id == "E*" else (5 if d_id == "E" else 4),
         )
         if any(e > 0 for e in es):
             ax_line.errorbar(
@@ -2112,27 +2132,27 @@ def plot_size_scaling_vs_ref(
                 [max(1e-12, y - e) for y, e in zip(ys, es)],
                 [y + e for y, e in zip(ys, es)],
                 color=color,
-                alpha=0.14 if d_id in ("O", "O+") else 0.10,
+                alpha=0.14 if d_id in ("E", "E*") else 0.10,
                 zorder=2,
             )
         solid_k = [idx for idx, r in enumerate(recs_d) if not _is_low_stat(r)]
         hollow_k = [idx for idx, r in enumerate(recs_d) if _is_low_stat(r)]
         if hollow_k:
             has_any_low_or_ub = True
-        ms_sz = 68 if d_id == "O+" else (62 if d_id == "O" else 56)
+        ms_sz = 68 if d_id == "E*" else (62 if d_id == "E" else 56)
         if solid_k:
             ax_line.scatter(
                 [xs_d[idx] for idx in solid_k], [ys[idx] for idx in solid_k],
                 marker=marker, s=ms_sz,
                 facecolors=color, edgecolors=color, linewidths=1.0,
-                zorder=7 if d_id == "O+" else (6 if d_id == "O" else 5),
+                zorder=7 if d_id == "E*" else (6 if d_id == "E" else 5),
             )
         if hollow_k:
             ax_line.scatter(
                 [xs_d[idx] for idx in hollow_k], [ys[idx] for idx in hollow_k],
                 marker=marker, s=ms_sz + 8,
                 facecolors="white", edgecolors=color, linewidths=1.8,
-                zorder=8 if d_id == "O+" else 7,
+                zorder=8 if d_id == "E*" else 7,
             )
 
     ylo, yhi = _log_limits(all_y, 2.0, 2.2)
@@ -2201,7 +2221,7 @@ def plot_size_scaling_vs_ref(
     ax_line.set_xlabel(f"{family_label} circuit size", fontsize=10.5, fontweight="bold")
     ax_line.set_ylabel(ylab + " (±1σ)", fontsize=10.6, fontweight="bold")
     ref_title = f"AQ & {h_short_lbl}" if has_ref_h else "AQ Baseline"
-    ax_line.set_title(f"(a) LER vs. circuit size ({ref_title} vs. [O] / [O+])", fontsize=11.0, fontweight="bold", pad=8)
+    ax_line.set_title(f"(a) LER vs. circuit size ({ref_title} vs. [E] / [E*])", fontsize=11.0, fontweight="bold", pad=8)
     ax_line.grid(True, which="major", linestyle="--", color="#d0d5dd", alpha=0.8)
     h_line, l_line = ax_line.get_legend_handles_labels()
     if has_any_low_or_ub:
@@ -2216,8 +2236,9 @@ def plot_size_scaling_vs_ref(
         ("G", "[G] Gari Tesseract", DECODER_META["G"]["ring_color"], "^"),
         ("M", "[M] Multi-Pass Tesseract", DECODER_META["M"]["ring_color"], "D"),
         ("R", "[R] Relay-BP", DECODER_META["R"]["ring_color"], "P"),
-        ("O", "[O] Tesseract-BP-OSD", DECODER_META["O"]["ring_color"], "s"),
-        ("O+", "[O+] Tesseract BP-OSD+", DECODER_META["O+"]["ring_color"], "P"),
+        ("O", "[O] Multi-Pass BP-OSD", DECODER_META["O"]["ring_color"], "o"),
+        ("E", "[E] BP-EOSD", DECODER_META["E"]["ring_color"], "s"),
+        ("E*", "[E*] BP-EOSD*", DECODER_META["E*"]["ring_color"], "P"),
     ]
     all_t: List[float] = []
     time_legend_handles: List[mlines.Line2D] = []
@@ -2247,19 +2268,19 @@ def plot_size_scaling_vs_ref(
             seg_ls = "--" if (is_hollow_flags[i] or is_hollow_flags[i + 1]) else "-"
             ax_time.plot(
                 [x0, x1], [y0, y1],
-                color=color, linestyle=seg_ls, linewidth=2.5 if d_id in ("O", "O+") else 2.0,
-                zorder=5 if d_id in ("O", "O+") else 3,
+                color=color, linestyle=seg_ls, linewidth=2.5 if d_id in ("E", "E*") else 2.0,
+                zorder=5 if d_id in ("E", "E*") else 3,
             )
         for (x_i, y_i, _), is_h in zip(pts_t, is_hollow_flags):
             ax_time.plot(
                 [x_i], [y_i],
                 marker=marker,
-                markersize=7.2 if d_id in ("O", "O+") else 6.4,
+                markersize=7.2 if d_id in ("E", "E*") else 6.4,
                 markerfacecolor="white" if is_h else color,
                 markeredgecolor=color,
                 markeredgewidth=1.8 if is_h else 1.0,
                 linestyle="none",
-                zorder=6 if d_id in ("O", "O+") else 4,
+                zorder=6 if d_id in ("E", "E*") else 4,
             )
         if has_proj:
             leg_lbl = f"{base_lbl} (meas. + proj.)"
@@ -2300,7 +2321,7 @@ def plot_size_scaling_vs_ref(
         aq = by_key.get((t, "AQ"))
         h_rec = by_key.get((t, "H"))
         parts = []
-        for d_id in ("O", "O+"):
+        for d_id in ("E", "E*"):
             if (t, d_id) not in by_key or by_key[(t, d_id)].get("timing_only"):
                 continue
             r_cur = by_key[(t, d_id)]
@@ -2318,11 +2339,11 @@ def plot_size_scaling_vs_ref(
              bbox=dict(boxstyle="round,pad=0.45", facecolor="#f8fafc", edgecolor="#94a3b8", lw=0.9))
     plt.tight_layout(rect=[0.0, 0.135, 1.0, 0.95])
     save_figure_everywhere(fig, canonical_stem, out_dirs, legacy_names=legacy_names)
-    used_decs = [d for d in ("AQ", "H", "O", "O+") if any((t, d) in by_key for t in time_tags)]
+    used_decs = [d for d in ("AQ", "H", "E", "E*") if any((t, d) in by_key for t in time_tags)]
     return {
         "stem": canonical_stem,
         "tags": time_tags,
-        "decoders": [d for d in ("AQ", "H", "O", "O+", "B", "G", "M", "R") if any((t, d) in by_key for t in time_tags)],
+        "decoders": [d for d in ("AQ", "H", "O", "E", "E*", "B", "G", "M", "R") if any((t, d) in by_key for t in time_tags)],
         "json_sources": sorted({by_key[(t, d)]["json_source"] for t in time_tags for d in used_decs if (t, d) in by_key}),
         "commands": [by_key[(t, d)]["command_line"] for t in time_tags for d in used_decs if (t, d) in by_key],
         "export_cmd": f"python3 benchmarking/viz/export_static.py --figure {canonical_stem}",
@@ -2348,11 +2369,11 @@ def plot_cc_scaling(
     out_dirs: List[pathlib.Path],
     legacy_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """2-panel Color Code distance scaling (d=3..23) across [B], [G], [M], [R], [O], [O+]."""
+    """2-panel Color Code distance scaling (d=3..23) across [B], [G], [M], [R], [O], [E], [E*]."""
     cc_tags = [f"cc_d{d}" for d in (3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23)]
-    dec_order = ["B", "G", "M", "R", "O", "O+"]
-    markers = {"B": "o", "G": "^", "M": "s", "R": "P", "O": "D", "O+": "*"}
-    linestyles = {"B": "-", "G": "--", "M": "-.", "R": ":", "O": "-", "O+": "-"}
+    dec_order = ["B", "G", "M", "R", "O", "E", "E*"]
+    markers = {"B": "o", "G": "^", "M": "s", "R": "P", "O": "o", "E": "D", "E*": "*"}
+    linestyles = {"B": "-", "G": "--", "M": "-.", "R": ":", "O": "--", "E": "-", "E*": "-"}
 
     fig, (ax_ler, ax_time) = plt.subplots(1, 2, figsize=(15.4, 6.2), dpi=220)
     fig.suptitle(
@@ -2393,7 +2414,7 @@ def plot_cc_scaling(
         pts_ler = [p for p in pts if not _is_zero_err(p) and not p.get("projected") and p["ler"] > 0]
         for p in pts:
             if _is_zero_err(p) and not p.get("projected") and p["num_shots"] > 0 and p["ler"] > 0:
-                cc_ub_pts.append((float(p["d"]), p["ler"], color, 6 if d_id == "O" else 4))
+                cc_ub_pts.append((float(p["d"]), p["ler"], color, 6 if d_id in ("E", "E*") else 4))
         if pts_ler:
             xs_ler = [p["d"] for p in pts_ler]
             ys_ler = [p["ler"] for p in pts_ler]
@@ -2422,8 +2443,8 @@ def plot_cc_scaling(
                     if len(seg_xs) >= 2:
                         ax_ler.plot(
                             seg_xs, seg_ys, color=color, linestyle=linestyles[d_id],
-                            linewidth=2.4 if d_id == "O" else 2.1,
-                            label=lbl_seg, zorder=5 if d_id == "O" else 3,
+                            linewidth=2.4 if d_id in ("E", "E*") else 2.1,
+                            label=lbl_seg, zorder=5 if d_id in ("E", "E*") else 3,
                         )
                         ax_ler.fill_between(seg_xs, seg_lo, seg_hi, color=color, alpha=0.13, zorder=2)
                     elif lbl_seg:
@@ -2439,21 +2460,21 @@ def plot_cc_scaling(
                 ax_ler.scatter(
                     [p["d"] for p in solid_pts], [p["ler"] for p in solid_pts],
                     marker=markers[d_id],
-                    s=75 if d_id == "O" else 58,
+                    s=75 if d_id in ("E", "E*") else 58,
                     facecolors=color,
                     edgecolors=color,
                     linewidths=1.0,
-                    zorder=6 if d_id == "O" else 4,
+                    zorder=6 if d_id in ("E", "E*") else 4,
                 )
             if hollow_pts:
                 ax_ler.scatter(
                     [p["d"] for p in hollow_pts], [p["ler"] for p in hollow_pts],
                     marker=markers[d_id],
-                    s=82 if d_id == "O" else 66,
+                    s=82 if d_id in ("E", "E*") else 66,
                     facecolors="white",
                     edgecolors=color,
                     linewidths=1.9,
-                    zorder=7 if d_id == "O" else 5,
+                    zorder=7 if d_id in ("E", "E*") else 5,
                 )
 
         # Panel (b): Decode CPU time per round vs d (hollow markers + dashed segments for 16-shot / projected points)
@@ -2471,20 +2492,20 @@ def plot_cc_scaling(
                     [p0["time_per_round"], p1["time_per_round"]],
                     color=color,
                     linestyle="--" if seg_proj else linestyles[d_id],
-                    linewidth=2.4 if d_id == "O" else 2.1,
-                    zorder=5 if d_id == "O" else 3,
+                    linewidth=2.4 if d_id in ("E", "E*") else 2.1,
+                    zorder=5 if d_id in ("E", "E*") else 3,
                 )
             for p_pt, is_p in zip(pts_time, is_proj_flags):
                 ax_time.plot(
                     [p_pt["d"]],
                     [p_pt["time_per_round"]],
                     marker=markers[d_id],
-                    markersize=6.8 if d_id == "O" else 6.2,
+                    markersize=6.8 if d_id in ("E", "E*") else 6.2,
                     markerfacecolor="white" if is_p else color,
                     markeredgecolor=color,
                     markeredgewidth=1.8 if is_p else 1.0,
                     linestyle="none",
-                    zorder=6 if d_id == "O" else 4,
+                    zorder=6 if d_id in ("E", "E*") else 4,
                 )
             has_any_proj = any(is_proj_flags)
             leg_lbl = f"{dm['short_label']} (hollow: <=64-shot timing at d>=15)" if has_any_proj else dm["short_label"]
@@ -2553,14 +2574,14 @@ def plot_bb_psweep(
     canonical_stem: str,
     out_dirs: List[pathlib.Path],
 ) -> Dict[str, Any]:
-    """2-panel physical error rate p-sweep (p = 0.001..0.005) across [B], [G], [M], [R], [O], [O+]."""
+    """2-panel physical error rate p-sweep (p = 0.001..0.005) across [B], [G], [M], [R], [O], [E], [E*]."""
     recs = [
         r for r in psweep_records
         if r.get("base_tag") == base_tag and float(r.get("p") or 0.001) >= 0.00095
     ]
-    dec_order = ["B", "G", "M", "R", "O", "O+"]
-    markers = {"B": "o", "G": "^", "M": "s", "R": "P", "O": "D", "O+": "*"}
-    linestyles = {"B": "-", "G": "--", "M": "-.", "R": ":", "O": "-", "O+": "-"}
+    dec_order = ["B", "G", "M", "R", "O", "E", "E*"]
+    markers = {"B": "o", "G": "^", "M": "s", "R": "P", "O": "o", "E": "D", "E*": "*"}
+    linestyles = {"B": "-", "G": "--", "M": "-.", "R": ":", "O": "--", "E": "-", "E*": "-"}
 
     fig, (ax_ler, ax_time) = plt.subplots(1, 2, figsize=(15.4, 6.2), dpi=220)
     fig.suptitle(title, fontsize=13.2, fontweight="bold", y=0.985, color="#111111")
@@ -2594,7 +2615,7 @@ def plot_bb_psweep(
         pts_ler = [p for p in pts if not _is_zero_err(p) and not p.get("projected") and p["ler"] > 0]
         for p in pts:
             if _is_zero_err(p) and not p.get("projected") and p["num_shots"] > 0 and p["ler"] > 0:
-                bb_ub_pts.append((float(p["p"]), p["ler"], color, 6 if d_id == "O" else 4))
+                bb_ub_pts.append((float(p["p"]), p["ler"], color, 6 if d_id in ("E", "E*") else 4))
         if pts_ler:
             xs_ler = [float(p["p"]) for p in pts_ler]
             ys_ler = [p["ler"] for p in pts_ler]
@@ -2611,8 +2632,8 @@ def plot_bb_psweep(
             yerr_minus = [max(0.0, y - lo) for y, lo in zip(ys_ler, y_lo)]
             yerr_plus = [max(0.0, hi - y) for y, hi in zip(ys_ler, y_hi)]
 
-            ax_ler.plot(xs_ler, ys_ler, color=color, linestyle=linestyles[d_id], linewidth=2.4 if d_id == "O" else 2.1,
-                        label=dm["short_label"], zorder=5 if d_id == "O" else 3)
+            ax_ler.plot(xs_ler, ys_ler, color=color, linestyle=linestyles[d_id], linewidth=2.4 if d_id in ("E", "E*") else 2.1,
+                        label=dm["short_label"], zorder=5 if d_id in ("E", "E*") else 3)
             ax_ler.fill_between(xs_ler, y_lo, y_hi, color=color, alpha=0.13, zorder=2)
             ax_ler.errorbar(
                 xs_ler, ys_ler, yerr=[yerr_minus, yerr_plus], fmt="none", ecolor=color,
@@ -2624,21 +2645,21 @@ def plot_bb_psweep(
                 ax_ler.scatter(
                     [float(p["p"]) for p in solid_pts], [p["ler"] for p in solid_pts],
                     marker=markers[d_id],
-                    s=75 if d_id == "O" else 58,
+                    s=75 if d_id in ("E", "E*") else 58,
                     facecolors=color,
                     edgecolors=color,
                     linewidths=1.0,
-                    zorder=6 if d_id == "O" else 4,
+                    zorder=6 if d_id in ("E", "E*") else 4,
                 )
             if hollow_pts:
                 ax_ler.scatter(
                     [float(p["p"]) for p in hollow_pts], [p["ler"] for p in hollow_pts],
                     marker=markers[d_id],
-                    s=82 if d_id == "O" else 66,
+                    s=82 if d_id in ("E", "E*") else 66,
                     facecolors="white",
                     edgecolors=color,
                     linewidths=1.9,
-                    zorder=7 if d_id == "O" else 5,
+                    zorder=7 if d_id in ("E", "E*") else 5,
                 )
             sat_pts = [p for p in pts_ler if float(p.get("p_shot") or 0.0) >= 0.5]
             if sat_pts:
@@ -2651,8 +2672,8 @@ def plot_bb_psweep(
         xs_time = [float(p["p"]) for p in pts]
         ts = [p["time_per_round"] for p in pts]
         ax_time.plot(xs_time, ts, color=color, linestyle=linestyles[d_id], marker=markers[d_id],
-                     markersize=6.8 if d_id == "O" else 6.2, linewidth=2.4 if d_id == "O" else 2.1, label=dm["short_label"],
-                     zorder=5 if d_id == "O" else 3)
+                     markersize=6.8 if d_id in ("E", "E*") else 6.2, linewidth=2.4 if d_id in ("E", "E*") else 2.1, label=dm["short_label"],
+                     zorder=5 if d_id in ("E", "E*") else 3)
 
     if bb_ub_pts:
         ub_xs = _ub_x_offsets([p[0] for p in bb_ub_pts], [p[1] for p in bb_ub_pts], log_x=True, spread=0.025)
@@ -2709,7 +2730,7 @@ def plot_stage_breakdown(
     title: str,
     canonical_stem: str,
     out_dirs: List[pathlib.Path],
-    dec_id: str = "O",
+    dec_id: str = "E",
 ) -> Optional[Dict[str, Any]]:
     """2-panel bar chart: (a) % shots resolved per stage, (b) % CPU time per stage."""
     tags = [t for t in tags if (t, dec_id) in by_key]
@@ -2726,17 +2747,17 @@ def plot_stage_breakdown(
         n_str = "n/a" if n_tel is None else (f"{n_tel / 1000:.0f}k" if n_tel >= 1000 else str(n_tel))
         x_labels.append(f"{short_code_label(t)} (n={n_str})" if is_wide else f"{short_code_label(t)}\nn={n_str}")
 
-    if dec_id == "O+":
+    if dec_id == "E*":
         stage_defs = [
             ("stage1_bp", "Stage 1: BP converged", "#10b981"),
-            ("stage1_osd", "Stage 1: OSD", "#3b82f6"),
-            ("stage2", "Stage 2: Monolithic BP-OSD", "#f59e0b"),
-            ("stage3", "Stage 3: Tesseract / High-OSD", "#ef4444"),
+            ("stage1_osd", "Stage 1: Ensemble OSD", "#3b82f6"),
+            ("stage2", "Stage 2: Monolithic BP-EOSD", "#f59e0b"),
+            ("stage3", "Stage 3: Tesseract A* / High-OSD", "#ef4444"),
         ]
     else:
         stage_defs = [
             ("stage1_bp", "Pass 0+1: BP converged", "#10b981"),
-            ("stage1_osd", "OSD post-processing", "#3b82f6"),
+            ("stage1_osd", "Ensemble OSD post-processing", "#3b82f6"),
         ]
     ok = [bool(by_key[(t, dec_id)]["telemetry_ok"]) for t in tags]
 
@@ -2761,7 +2782,7 @@ def plot_stage_breakdown(
                         fontsize=7.4, color="#64748b", rotation=90 if is_wide else 0)
                 continue
             if suffix == "_shots_pct":
-                if dec_id == "O+":
+                if dec_id == "E*":
                     s23 = float(rec.get("stage2_shots_pct") or 0.0) + float(rec.get("stage3_shots_pct") or 0.0)
                     badge = f"S2+S3 {s23:.1f}%" if s23 >= 0.1 else f"S2+S3 {s23:.2f}%"
                 else:
@@ -2802,9 +2823,9 @@ def plot_architecture_flow(
     canonical_stem: str,
     out_dirs: List[pathlib.Path],
     ref_tag: str = "cc_d7",
-    dec_id: str = "O",
+    dec_id: str = "E",
 ) -> Optional[Dict[str, Any]]:
-    """Block & shot-flow diagram of [O] Tesseract-BP-OSD or [O+] Tesseract BP-OSD+."""
+    """Block & shot-flow diagram of [E] BP-EOSD or [E*] BP-EOSD*."""
     if (ref_tag, dec_id) not in by_key:
         return None
     o_ref = by_key[(ref_tag, dec_id)]
@@ -2814,7 +2835,7 @@ def plot_architecture_flow(
     def pct(v: Optional[float], nd: int = 2) -> str:
         return "n/a" if v is None else f"{v:.{nd}f}%"
 
-    fig, ax = plt.subplots(figsize=(13.6 if dec_id == "O+" else 13.0, 7.6), dpi=220)
+    fig, ax = plt.subplots(figsize=(13.6 if dec_id == "E*" else 13.0, 7.6), dpi=220)
     ax.set_xlim(0, 100)
     ax.set_ylim(0, 100)
     ax.axis("off")
@@ -2831,8 +2852,8 @@ def plot_architecture_flow(
         ax.add_patch(FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>", mutation_scale=18, linewidth=2.2,
                                      color=color, zorder=4))
 
-    if dec_id == "O+":
-        ax.text(50, 96.0, "[O+] Tesseract BP-OSD+: Confidence-Gated 3-Stage Pipeline",
+    if dec_id == "E*":
+        ax.text(50, 96.0, "[E*] BP-EOSD*: Confidence-Gated 3-Stage Pipeline",
                 ha="center", va="center", fontsize=15.2, fontweight="bold", color="#0f172a")
         ax.text(50, 91.5,
                 f"{ref_name}, {o_ref['num_shots']:,} shots ({o_ref['json_source']})",
@@ -2846,12 +2867,12 @@ def plot_architecture_flow(
         s3_sub = o_ref.get("stage3_substituted_shots") or 0
 
         y1, h = 48.0, 34.0
-        add_box(1.2, y1, 22.0, h, "Stage 1: MP-BP-OSD", [
-            "2-pass shattered BP+OSD",
+        add_box(1.2, y1, 22.0, h, "Stage 1: BP-EOSD", [
+            "2-pass BP + ensemble OSD",
             f"Resolved: {pct(s1_res)}",
             f"CPU share: {pct(s1_cpu, 1)}",
         ], "#ecfdf5", "#047857", "#065f46", body=11.2)
-        add_box(26.2, y1, 22.0, h, "Stage 2: Mono BP-OSD", [
+        add_box(26.2, y1, 22.0, h, "Stage 2: Mono BP-EOSD", [
             "Alt-seed schedule check",
             f"Triggered: {pct(s2_trig)}",
             f"Resolved: {pct(s2_res)}",
@@ -2870,37 +2891,37 @@ def plot_architecture_flow(
         ]
         if o_ref.get("speedup_vs_B"):
             o_lines.append(f"{o_ref['speedup_vs_B']:,.0f}x faster than [B]")
-        add_box(76.7, y1, 22.1, h, "[O+] Output", o_lines, "#fff7ed", "#c2410c", "#9a3412", body=11.2)
+        add_box(76.7, y1, 22.1, h, "[E*] Output", o_lines, "#fff7ed", "#c2410c", "#9a3412", body=11.2)
         arrow(23.6, y1 + h / 2, 25.8, y1 + h / 2, "#047857")
         arrow(48.6, y1 + h / 2, 50.8, y1 + h / 2, "#d97706")
         arrow(74.1, y1 + h / 2, 76.3, y1 + h / 2, "#dc2626")
 
         summary = []
         for t in ("cc_d7", "cc_d9", "bb_d6", "mitten_d10"):
-            op = by_key.get((t, "O+"))
+            op = by_key.get((t, "E*"))
             if not (op and op["time_per_shot"]):
                 continue
             spd = f" ({op['speedup_vs_B']:,.0f}x vs [B])" if op.get("speedup_vs_B") else ""
             s2_str = pct(op.get("stage2_triggered_pct"), 2)
             s3_str = pct(op.get("stage3_triggered_pct"), 3)
             summary.append(
-                f"{short_code_label(t)}:  [O+] {op['num_errors']}/{op['num_shots']:,} errors, "
+                f"{short_code_label(t)}:  [E*] {op['num_errors']}/{op['num_shots']:,} errors, "
                 f"{fmt_time(op['time_per_round'])}/rnd{spd}  [S2={s2_str}, S3={s3_str}]"
             )
-        add_box(1.2, 4.0, 97.6, 34.0, "[O+] Tesseract BP-OSD+ across code families (canonical records)", summary,
+        add_box(1.2, 4.0, 97.6, 34.0, "[E*] BP-EOSD* across code families (canonical records)", summary,
                 "#f8fafc", "#0f172a", "#0f172a", body=11.0)
         save_figure_everywhere(fig, canonical_stem, out_dirs)
-        used = [o_ref] + [by_key[(t, "O+")] for t in ("cc_d9", "bb_d6", "mitten_d10") if (t, "O+") in by_key]
+        used = [o_ref] + [by_key[(t, "E*")] for t in ("cc_d9", "bb_d6", "mitten_d10") if (t, "E*") in by_key]
         return {
             "stem": canonical_stem,
             "tags": sorted({r["tag"] for r in used}),
-            "decoders": ["O+"],
+            "decoders": ["E*"],
             "json_sources": sorted({r["json_source"] for r in used}),
             "commands": [r["command_line"] for r in used],
             "export_cmd": f"python3 benchmarking/viz/export_static.py --figure {canonical_stem}",
         }
 
-    ax.text(50, 96.0, "[O] Tesseract-BP-OSD: 2-Pass BP + Multi-Seed OSD Pipeline",
+    ax.text(50, 96.0, "[E] BP-EOSD: 2-Pass BP + Ensemble OSD Pipeline",
             ha="center", va="center", fontsize=15.5, fontweight="bold", color="#0f172a")
     ax.text(50, 91.5,
             f"{ref_name}, {o_ref['num_shots']:,} shots ({o_ref['json_source']})",
@@ -2915,7 +2936,7 @@ def plot_architecture_flow(
         f"Converges: {pct(s1_bp)}",
         f"CPU share: {pct(o_ref['stage1_bp_cpu_pct'], 1)}",
     ], "#ecfdf5", "#047857", "#065f46")
-    add_box(36.0, y1, 30.0, h, "Stage 2: Multi-Seed OSD", [
+    add_box(36.0, y1, 30.0, h, "Stage 2: Ensemble OSD", [
         "When BP does not converge",
         f"Invoked: {pct(s1_osd_inv)}",
         f"CPU share: {pct(o_ref['stage1_osd_cpu_pct'], 1)}",
@@ -2927,28 +2948,28 @@ def plot_architecture_flow(
     ]
     if o_ref.get("speedup_vs_B"):
         o_lines.append(f"{o_ref['speedup_vs_B']:,.0f}x faster than [B]")
-    add_box(70.5, y1, 28.0, h, "[O] Output", o_lines, "#f0fdfa", "#0f766e", "#115e59")
+    add_box(70.5, y1, 28.0, h, "[E] Output", o_lines, "#f0fdfa", "#0f766e", "#115e59")
     arrow(32.0, y1 + h / 2, 35.5, y1 + h / 2, "#047857")
     arrow(66.5, y1 + h / 2, 70.0, y1 + h / 2, "#0f766e")
 
     summary = []
     for t in ("cc_d7", "cc_d9", "bb_d6", "mitten_d10"):
-        o = by_key.get((t, "O"))
+        o = by_key.get((t, "E"))
         if not (o and o["time_per_shot"]):
             continue
         spd = f" ({o['speedup_vs_B']:,.0f}x vs [B])" if o.get("speedup_vs_B") else ""
         summary.append(
-            f"{short_code_label(t)}:  [O] {o['num_errors']}/{o['num_shots']:,} errors, {fmt_time(o['time_per_round'])}/round{spd}"
+            f"{short_code_label(t)}:  [E] {o['num_errors']}/{o['num_shots']:,} errors, {fmt_time(o['time_per_round'])}/round{spd}"
         )
-    add_box(1.5, 4.0, 97.0, 34.0, "[O] Tesseract-BP-OSD across code families (canonical records)", summary,
+    add_box(1.5, 4.0, 97.0, 34.0, "[E] BP-EOSD across code families (canonical records)", summary,
             "#f8fafc", "#0f172a", "#0f172a", body=BODY - 1)
 
     save_figure_everywhere(fig, canonical_stem, out_dirs)
-    used = [o_ref] + [by_key[(t, "O")] for t in ("cc_d9", "bb_d6", "mitten_d10") if (t, "O") in by_key]
+    used = [o_ref] + [by_key[(t, "E")] for t in ("cc_d9", "bb_d6", "mitten_d10") if (t, "E") in by_key]
     return {
         "stem": canonical_stem,
         "tags": sorted({r["tag"] for r in used}),
-        "decoders": ["O"],
+        "decoders": ["E"],
         "json_sources": sorted({r["json_source"] for r in used}),
         "commands": [r["command_line"] for r in used],
         "export_cmd": f"python3 benchmarking/viz/export_static.py --figure {canonical_stem}",
@@ -2962,10 +2983,10 @@ def plot_round_sweep(
     canonical_stem: str,
     out_dirs: List[pathlib.Path],
 ) -> Optional[Dict[str, Any]]:
-    """2-panel grouped bar chart comparing [B], [M], [O], [O+] across round-count sweeps."""
+    """2-panel grouped bar chart comparing [B], [M], [E], [E*] across round-count sweeps."""
     if not groups:
         return None
-    dec_order = ["B", "M", "O", "O+"]
+    dec_order = ["B", "M", "E", "E*"]
     fig, (ax_ler, ax_time) = plt.subplots(1, 2, figsize=(16.0, 6.2), dpi=220)
     fig.suptitle(
         title,
@@ -3050,12 +3071,12 @@ def plot_dem_transforms(
     out_dirs: List[pathlib.Path],
 ) -> Dict[str, Any]:
     """3-panel engineering diagram comparing (a) [B] Monolithic DEM, (b) [G] Gari Gauge Elimination,
-    and (c) [M] / [O] Multi-Pass DEM Shattering.
+    and (c) [M] / [O] / [E] Multi-Pass DEM Shattering.
     """
     b_cc7 = by_key["cc_d7", "B"]
     g_cc7 = by_key["cc_d7", "G"]
     m_cc7 = by_key.get(("cc_d7", "M"))
-    o_cc7 = by_key["cc_d7", "O"]
+    o_cc7 = by_key["cc_d7", "E"]
     b_cc5 = by_key["cc_d5", "B"]
     g_cc5 = by_key["cc_d5", "G"]
     b_bb6 = by_key["bb_d6", "B"]
@@ -3063,11 +3084,11 @@ def plot_dem_transforms(
     m_bb6 = by_key.get(("bb_d6", "M"))
     b_mit = by_key["mitten_d10", "B"]
     g_mit = by_key["mitten_d10", "G"]
-    o_mit = by_key["mitten_d10", "O"]
+    o_mit = by_key["mitten_d10", "E"]
 
     fig, axes = plt.subplots(1, 3, figsize=(18.5, 8.6), dpi=220)
     fig.suptitle(
-        "Detector Error Model (DEM) Structural Transformations: [B] Monolithic vs [G] Gari Gauge Elimination vs [M]/[O] Multi-Pass Shattering",
+        "Detector Error Model (DEM) Structural Transformations: [B] Monolithic vs [G] Gari Gauge Elimination vs [M]/[O]/[E] Multi-Pass Shattering",
         fontsize=13.5,
         fontweight="bold",
         color="#0f172a",
@@ -3485,7 +3506,7 @@ def plot_dem_transforms(
     else:
         m_lines.append("• [M] Multi-Pass A* (beam 20, 21 orders): shattered DEM decouples X/Z C4 cycles.")
     m_lines.append(
-        f"• [O] Multi-Pass BP-OSD: {o_cc7['speedup_vs_B']:,.0f}x faster on CC d=7 ({fmt_time(o_cc7['time_per_round'])}); "
+        f"• [E] BP-EOSD: {o_cc7['speedup_vs_B']:,.0f}x faster on CC d=7 ({fmt_time(o_cc7['time_per_round'])}); "
         f"{o_mit['speedup_vs_B']:,.0f}x on Mitten."
     )
     ax_c.text(7.5, 13.0, "\n".join(m_lines), ha="left", va="center", fontsize=8.1, color="#1e293b",
@@ -3497,7 +3518,7 @@ def plot_dem_transforms(
     return {
         "stem": canonical_stem,
         "tags": ["cc_d5", "cc_d7", "bb_d6", "mitten_d10"],
-        "decoders": ["B", "G", "M", "O"] if (m_cc7 or m_bb6) else ["B", "G", "O"],
+        "decoders": ["B", "G", "M", "E"] if (m_cc7 or m_bb6) else ["B", "G", "E"],
         "json_sources": sorted({r["json_source"] for r in used}),
         "commands": [r["command_line"] for r in used],
         "export_cmd": f"python3 benchmarking/viz/export_static.py --figure {canonical_stem}",
@@ -5604,7 +5625,7 @@ def generate_all(
                     if marker in html_txt and "internal_presets.js" not in html_txt:
                         html_txt = html_txt.replace(
                             marker,
-                            '<script src="internal_presets.js?v=20261202_1945"></script>\n  ' + marker,
+                            '<script src="internal_presets.js?v=20261202_2215"></script>\n  ' + marker,
                             1,
                         )
                     dst_asset.write_text(html_txt)
@@ -5636,7 +5657,7 @@ def generate_all(
                 tradeoff_by_key,
                 ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", "bb_d12_gross_p0.004", "mitten_d10"],
                 "Unified Speed-Accuracy Tradeoffs Across Color, Bivariate Bicycle, Gross (p=0.004) & Mitten Codes\n"
-                "(Arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R] Relay-BP and [T] Telescoping-BP shown separately)",
+                "(Arrows: [B] -> [G] -> [M] -> [O] -> [E] -> [E*]; [R] Relay-BP and [T] Telescoping-BP shown separately)",
                 stem0,
                 out_dirs,
                 include_external=True,
@@ -5655,7 +5676,7 @@ def generate_all(
                 tradeoff_by_key,
                 ["cc_d7", "cc_d9"],
                 "Superdense Color Code Speed-Accuracy Tradeoffs (d=7, 9)\n"
-                "(r=d, p=0.001, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R] & [T] standalone)",
+                "(r=d, p=0.001, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [E] -> [E*]; [R] & [T] standalone)",
                 stem1,
                 out_dirs,
                 include_external=True,
@@ -5673,7 +5694,7 @@ def generate_all(
                 tradeoff_by_key,
                 ["cc_d5", "cc_d7", "cc_d9"],
                 "Superdense Color Code Speed-Accuracy Tradeoffs (d=5, 7, 9)\n"
-                "(r=d, p=0.001, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R] & [T] standalone)",
+                "(r=d, p=0.001, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [E] -> [E*]; [R] & [T] standalone)",
                 stem1b,
                 out_dirs,
                 include_external=True,
@@ -5693,7 +5714,7 @@ def generate_all(
                 tradeoff_by_key,
                 ["bb_d6", "bb_d12_gross_p0.004"],
                 "Bivariate Bicycle Speed-Accuracy Tradeoffs: [[72, 12, 6]] (d=6, p=0.001) & Gross [[144, 12, 12]], p=0.004\n"
-                "(r=d, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R] & [T] standalone)",
+                "(r=d, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [E] -> [E*]; [R] & [T] standalone)",
                 stem2,
                 out_dirs,
                 include_external=True,
@@ -5711,7 +5732,7 @@ def generate_all(
                 tradeoff_by_key,
                 ["bb_d6"],
                 "Bivariate Bicycle Speed-Accuracy Tradeoffs: [[72, 12, 6]] (d=6, q=144)\n"
-                "(r=6, d=6, p=0.001, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R] & [T] standalone)",
+                "(r=6, d=6, p=0.001, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [E] -> [E*]; [R] & [T] standalone)",
                 stem2b,
                 out_dirs,
                 include_external=True,
@@ -5730,7 +5751,7 @@ def generate_all(
                 tradeoff_by_key,
                 ["bb_d12_gross_p0.004"],
                 "Gross Code Speed-Accuracy Tradeoffs: Gross [[144,12,12]], p=0.004 (d=12, q=288)\n"
-                "(r=12, d=12, p=0.004, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R] & [T] standalone)",
+                "(r=12, d=12, p=0.004, noise=si1000, arrows: [B] -> [G] -> [M] -> [O] -> [E] -> [E*]; [R] & [T] standalone)",
                 stem2c,
                 out_dirs,
                 include_external=True,
@@ -5749,7 +5770,7 @@ def generate_all(
                 tradeoff_by_key,
                 ["mitten_d10"],
                 "Mitten Code Speed-Accuracy Tradeoffs: [[150, 30, 10]] (d=10, q=270)\n"
-                "(r=10, d=10, p=0.001, noise=xyz_hookfree, arrows: [B] -> [G] -> [M] -> [O] -> [O+]; [R] & [T] standalone)",
+                "(r=10, d=10, p=0.001, noise=xyz_hookfree, arrows: [B] -> [G] -> [M] -> [O] -> [E] -> [E*]; [R] & [T] standalone)",
                 stem3,
                 out_dirs,
                 include_external=True,
@@ -5802,7 +5823,7 @@ def generate_all(
                         plot_tradeoff_family(
                             tradeoff_by_key,
                             fam_tags,
-                            f"{fam_short} Speed-Accuracy Tradeoffs\n(Arrows: [B] -> [M] -> [O] -> [O+])",
+                            f"{fam_short} Speed-Accuracy Tradeoffs\n(Arrows: [B] -> [M] -> [E] -> [E*])",
                             stem_tr,
                             internal_out_dirs,
                             include_external=False,
@@ -5816,13 +5837,13 @@ def generate_all(
                             plot_round_sweep(
                                 tradeoff_by_key,
                                 rgroups,
-                                f"{fam_short} Round Sweep: Block Shot LER & Decode CPU Time ([B], [M], [O], [O+])",
+                                f"{fam_short} Round Sweep: Block Shot LER & Decode CPU Time ([B], [M], [E], [E*])",
                                 stem_rs,
                                 internal_out_dirs,
                             )
                         )
 
-    # 6. Stage Breakdown across Color Code distances d=5..23 ([O] and [O+])
+    # 6. Stage Breakdown across Color Code distances d=5..23 ([E] and [E*])
     cc_stage_tags = ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"]
     stem6 = "stage_breakdown__code=cc__d=5_7_9_11__dec=BPOSD"
     if should_run(stem6):
@@ -5830,10 +5851,10 @@ def generate_all(
             plot_stage_breakdown(
                 by_key,
                 cc_stage_tags,
-                "Tesseract-BP-OSD Shot Resolution & CPU Compute Share Across Color Code Distances (d=5..23)",
+                "BP-EOSD Shot Resolution & CPU Compute Share Across Color Code Distances (d=5..23)",
                 stem6,
                 out_dirs,
-                dec_id="O",
+                dec_id="E",
             )
         )
     stem6b = "stage_breakdown__code=cc__d=5_7_9_11__dec=BPOSDPlus"
@@ -5842,14 +5863,14 @@ def generate_all(
             plot_stage_breakdown(
                 by_key,
                 cc_stage_tags,
-                "Tesseract BP-OSD+ Shot Resolution & CPU Compute Share Across Color Code Distances (d=5..23)",
+                "BP-EOSD* Shot Resolution & CPU Compute Share Across Color Code Distances (d=5..23)",
                 stem6b,
                 out_dirs,
-                dec_id="O+",
+                dec_id="E*",
             )
         )
 
-    # 7. Stage Breakdown across all code families ([O] and [O+])
+    # 7. Stage Breakdown across all code families ([E] and [E*])
     fam_stage_tags = ["cc_d5", "cc_d7", "cc_d9", "cc_d11", "bb_d6", "bb_d12_gross", "mitten_d10"]
     fam_names = ["Color", "BB", "Gross", "Mitten"]
     if not public_only:
@@ -5857,7 +5878,7 @@ def generate_all(
             if info.get("has_iter") or info.get("has_aq") or info.get("has_ref"):
                 ok_tags = [
                     t for t in sorted(info["tags"], key=lambda t: (CIRCUIT_META[t].get("iter") or 0, t))
-                    if any((t, d) in by_key and by_key[(t, d)].get("telemetry_ok") for d in ("O", "O+"))
+                    if any((t, d) in by_key and by_key[(t, d)].get("telemetry_ok") for d in ("E", "E*"))
                 ]
                 if ok_tags:
                     fam_stage_tags += ok_tags
@@ -5872,10 +5893,10 @@ def generate_all(
             plot_stage_breakdown(
                 by_key,
                 fam_stage_tags,
-                f"Tesseract-BP-OSD Cross-Family Shot & CPU Compute Breakdown {fam_suffix}",
+                f"BP-EOSD Cross-Family Shot & CPU Compute Breakdown {fam_suffix}",
                 stem7,
                 out_dirs,
-                dec_id="O",
+                dec_id="E",
             )
         )
     stem7b = "stage_breakdown__codes=all_families__dec=BPOSDPlus"
@@ -5884,20 +5905,20 @@ def generate_all(
             plot_stage_breakdown(
                 by_key,
                 fam_stage_tags,
-                f"Tesseract BP-OSD+ Cross-Family Shot & CPU Compute Breakdown {fam_suffix}",
+                f"BP-EOSD* Cross-Family Shot & CPU Compute Breakdown {fam_suffix}",
                 stem7b,
                 out_dirs,
-                dec_id="O+",
+                dec_id="E*",
             )
         )
 
-    # 8. Architecture & Shot-Flow Diagram ([O] and [O+])
+    # 8. Architecture & Shot-Flow Diagram ([E] and [E*])
     stem8 = "arch_flow__decoder=Tesseract_BPOSD"
     if should_run(stem8):
-        provenance_entries.append(plot_architecture_flow(by_key, stem8, out_dirs, dec_id="O"))
+        provenance_entries.append(plot_architecture_flow(by_key, stem8, out_dirs, dec_id="E"))
     stem8b = "arch_flow__decoder=Tesseract_BPOSDPlus"
     if should_run(stem8b):
-        provenance_entries.append(plot_architecture_flow(by_key, stem8b, out_dirs, dec_id="O+"))
+        provenance_entries.append(plot_architecture_flow(by_key, stem8b, out_dirs, dec_id="E*"))
 
     # 9. DEM Structural Transformations Diagram ([B] vs [G] vs [M]/[O])
     stem9 = "dem_transforms__dec=B_G_M"

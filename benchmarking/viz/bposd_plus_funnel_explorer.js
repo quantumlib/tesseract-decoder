@@ -156,7 +156,7 @@
     container.innerHTML = `
       <div class="bpplus-root">
         <div class="bpplus-header">
-          <span class="bpplus-header-title">[O+] Tesseract BP-OSD+: Confidence-Gated 3-Stage Pipeline</span>
+          <span class="bpplus-header-title">[E*] BP-EOSD*: Confidence-Gated 3-Stage Pipeline</span>
           <span class="bpplus-header-badge">Stage 1 Fast Path &nbsp;&middot;&nbsp; Stage 2 Schedule Check &nbsp;&middot;&nbsp; Stage 3 Fallback</span>
         </div>
 
@@ -172,8 +172,8 @@
 
               <rect x="164" y="84" width="212" height="88" rx="9" fill="#E8F0FE" stroke="#1967D2" stroke-width="2.2" />
               <text x="270" y="109" text-anchor="middle" font-family="'Space Mono', monospace" font-size="10.5" font-weight="700" fill="#1967D2">FAST PASS (STAGE 1)</text>
-              <text x="270" y="131" text-anchor="middle" font-family="'DM Sans', sans-serif" font-size="15" font-weight="700" fill="#1E2022">Multi-Pass BP-OSD</text>
-              <text x="270" y="152" text-anchor="middle" font-family="'DM Sans', sans-serif" font-size="11.5" fill="#334155">Shattered BP + Multi-Seed OSD</text>
+              <text x="270" y="131" text-anchor="middle" font-family="'DM Sans', sans-serif" font-size="15" font-weight="700" fill="#1E2022">BP-EOSD</text>
+              <text x="270" y="152" text-anchor="middle" font-family="'DM Sans', sans-serif" font-size="11.5" fill="#334155">Shattered BP + Ensemble OSD</text>
 
               <path d="M 376 108 L 418 108 L 418 54 L 542 54" fill="none" stroke="#1E8E3E" stroke-width="2.8" />
               <polygon points="546,54 536,48 536,60" fill="#1E8E3E" />
@@ -185,7 +185,7 @@
 
               <rect x="548" y="24" width="318" height="62" rx="8" fill="#E6F4EA" stroke="#1E8E3E" stroke-width="2.2" />
               <text x="707" y="51" text-anchor="middle" font-family="'DM Sans', sans-serif" font-size="14.5" font-weight="700" fill="#14532D">
-                Return BP-OSD Correction
+                Return BP-EOSD Correction
               </text>
               <text x="707" y="71" text-anchor="middle" font-family="'Space Mono', monospace" font-size="11" font-weight="700" fill="#1E8E3E">
                 ~O(N) Fast Path &middot; Commit Immediately
@@ -204,7 +204,7 @@
                 Stage 2 &amp; Stage 3:
               </text>
               <text x="560" y="207" text-anchor="middle" font-family="'DM Sans', sans-serif" font-size="13.5" font-weight="700" fill="#92400E">
-                BP-OSD / Tesseract Fallback
+                BP-EOSD / Tesseract A*
               </text>
 
               <line x1="658" y1="192" x2="684" y2="192" stroke="#D97706" stroke-width="2.4" />
@@ -221,23 +221,23 @@
           </div>
 
           <div class="bpplus-note">
-            <strong>How <code>[O+] Tesseract BP-OSD+</code> Works:</strong> Every shot first runs Stage 1 (<strong>Multi-Pass BP-OSD</strong>). High-confidence shots return in $O(N)$ time. Shots flagged by Stage 1 escalation escalate to Stage 2 (<strong>Monolithic BP-OSD</strong> schedule check) and, if still flagged, to Stage 3 (<strong>Guided Tesseract $A^*$ / High-Order OSD</strong>) using <code>--bposd-plus</code>, keeping the lowest-cost valid correction.
+            <strong>How <code>[E*] BP-EOSD*</code> Works:</strong> Every shot first runs Stage 1 (<strong>BP-EOSD</strong>). High-confidence shots return in $O(N)$ time. Flagged shots escalate to Stage 2 (<strong>Monolithic BP-EOSD</strong> schedule check) and, if still flagged, to Stage 3 (<strong>Guided Tesseract $A^*$ / High-Order OSD</strong>) using <code>--bposd-plus</code>, keeping the lowest-cost valid correction.
           </div>
         </div>
 
         <div class="bpplus-summary-grid">
           <div class="bpplus-summary-card green">
-            <div class="bpplus-summary-kicker">Stage 1: MP-BP-OSD</div>
+            <div class="bpplus-summary-kicker">Stage 1: BP-EOSD</div>
             <div class="bpplus-summary-val">Fast $O(N)$ Shattered Path</div>
             <div class="bpplus-summary-sub">Resolves high-confidence syndromes across X/Z shattered DEM components without escalation overhead.</div>
           </div>
           <div class="bpplus-summary-card">
-            <div class="bpplus-summary-kicker">Stage 2: Mono BP-OSD</div>
+            <div class="bpplus-summary-kicker">Stage 2: Mono BP-EOSD</div>
             <div class="bpplus-summary-val">Alt-Schedule Filter</div>
             <div class="bpplus-summary-sub">Re-decodes flagged shots on the unshattered DEM to accept confident solutions before A* search.</div>
           </div>
           <div class="bpplus-summary-card amber">
-            <div class="bpplus-summary-kicker">Stage 3: Tesseract / High-OSD</div>
+            <div class="bpplus-summary-kicker">Stage 3: Tesseract A* / High-OSD</div>
             <div class="bpplus-summary-val">Minimum-Cost Arbitration</div>
             <div class="bpplus-summary-sub">Runs guided Tesseract A* (or high-order OSD at large detector counts) and selects the min-cost logical flip.</div>
           </div>
