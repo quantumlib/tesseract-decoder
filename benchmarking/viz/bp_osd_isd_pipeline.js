@@ -1191,11 +1191,11 @@
               </text>
 
               <rect x="22" y="71" width="367" height="35" rx="5" fill="#E0F2F1" stroke="#00796B" stroke-width="1.3" />
-              <text x="32" y="86" font-family="'Space Mono',monospace" font-size="8.6" font-weight="700" fill="#00796B">
-                D2: +Trajectory Min-LLR (L_min, L^(t*)) &amp; Relay Seeding:
+              <text x="32" y="86" font-family="'Space Mono',monospace" font-size="8.4" font-weight="700" fill="#00796B">
+                D2a &rarr; D2b: +Trajectory (L_min, L^(t*)) &amp; +Damped Relay (R1, R2):
               </text>
-              <text x="32" y="99" font-family="'DM Sans',sans-serif" font-size="9.2" fill="#1E2022">
-                Min-syndrome L^(t*), per-variable envelope L_min = min_{t&ge;1} L^(t), + 2 Relay legs
+              <text x="32" y="99" font-family="'DM Sans',sans-serif" font-size="9.0" fill="#1E2022">
+                D2a isolates trajectory snapshots; D2b adds 2 damped restarts (pure BP exit + seeds)
               </text>
 
               <rect x="22" y="112" width="367" height="34" rx="5" fill="#E6F4EA" stroke="#1E8E3E" stroke-width="1.3" />
@@ -1250,7 +1250,7 @@
               2. Multi-Circuit OSD Algorithmic LER Reduction vs. D0 Pure BP Across 5 Quantum Circuits (D0..D3, Log Scale)
             </span>
             <span class="ca-badge" style="background:var(--qai-badge-green); color:var(--qai-green);">
-              D0 &rarr; D1 &rarr; D2 &rarr; D3 Cumulative LER Reduction &amp; Total Decode ms/shot
+              D0 &rarr; D1 &rarr; D2a &rarr; D2b &rarr; D3 Cumulative LER Reduction &amp; Total Decode ms/shot
             </span>
           </div>
           <div class="ca-svg-wrap">

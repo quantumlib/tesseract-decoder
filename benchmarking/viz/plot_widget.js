@@ -19,11 +19,12 @@
 
   const DEC_ORDER = ["B", "G", "M", "O", "O+", "R", "T", "L"];
   const SCALING_DEC_ORDER = ["B", "G", "M", "R", "O", "O+", "L"];
-  const SIZE_SCALING_DEC_ORDER = ["AQ", "O+", "O", "M", "R", "G", "B", "L"];
+  const SIZE_SCALING_DEC_ORDER = ["AQ", "H", "O+", "O", "M", "R", "G", "B", "L"];
   const ROUND_SWEEP_DEC_ORDER = ["B", "M", "O", "O+"];
 
   const SERIES_STYLE_7 = [
     { id: "AQ", label: "AQ Baseline (AlphaQubit)", short: "AQ Baseline", color: "#283142", shape: "D", dash: [6, 4], lw: 2.2 },
+    { id: "H", label: "External Reference Decoder", short: "Ref Decoder", color: "#BE123C", shape: "^", dash: [6, 3, 2, 3], lw: 2.2 },
     { id: "B", label: "[B] Baseline Tesseract", short: "[B] Base", color: "#202124", shape: "h", dash: [6, 3], lw: 2.0 },
     { id: "G", label: "[G] Gari Tesseract", short: "[G] Gari Tesseract", color: "#1E8E3E", shape: "^", dash: [4, 3], lw: 2.0 },
     { id: "M", label: "[M] Multi-Pass Tesseract (beam 20, 21 orders)", short: "[M] MP-Tess", color: "#1967D2", shape: "D", dash: [7, 3, 2, 3], lw: 2.1 },
@@ -43,11 +44,12 @@
   }
 
   function isZeroErrRec(r) {
+    if (r && r.reference_only) return false;
     return !r || Boolean(r.ler_upper_bound) || getErrCount(r) <= 0;
   }
 
   function isLowStatRec(r) {
-    if (!r || isZeroErrRec(r)) return false;
+    if (!r || r.reference_only || isZeroErrRec(r)) return false;
     const e = getErrCount(r);
     return e >= 1 && e <= 4;
   }
@@ -318,6 +320,46 @@
     );
   }
 
+  function getSizeScalingConfig(dataset, family, preset, codes) {
+    const viewConfigs = getViewConfigs(dataset);
+    const byFam = viewConfigs.size_scaling_by_family || {};
+    const byPreset = viewConfigs.size_scaling_by_preset || {};
+    if (family && byFam[family]) return byFam[family];
+    if (preset && byPreset[preset]) return byPreset[preset];
+    if (Array.isArray(codes) && codes.length > 0) {
+      const circuitsMap = (dataset && dataset.circuits) || {};
+      const f0 = circuitsMap[codes[0]] && circuitsMap[codes[0]].family;
+      if (f0 && byFam[f0]) return byFam[f0];
+      const entries = Object.values(byFam);
+      for (let i = 0; i < entries.length; i++) {
+        if (Array.isArray(entries[i].tags) && codes.some((c) => entries[i].tags.includes(c))) {
+          return entries[i];
+        }
+      }
+    }
+    return viewConfigs.size_scaling || {};
+  }
+
+  function getAllSizeScalingTags(dataset) {
+    const circuitsMap = (dataset && dataset.circuits) || {};
+    const viewConfigs = getViewConfigs(dataset);
+    const byFam = viewConfigs.size_scaling_by_family || {};
+    const out = [];
+    Object.values(byFam).forEach((cfg) => {
+      if (cfg && Array.isArray(cfg.tags)) {
+        cfg.tags.forEach((t) => {
+          if (circuitsMap[t] && !out.includes(t)) out.push(t);
+        });
+      }
+    });
+    if (out.length === 0 && viewConfigs.size_scaling && Array.isArray(viewConfigs.size_scaling.tags)) {
+      viewConfigs.size_scaling.tags.forEach((t) => {
+        if (circuitsMap[t] && !out.includes(t)) out.push(t);
+      });
+    }
+    return out;
+  }
+
   function resolveInitialState(props, dataset, byKey) {
     const p = props || {};
     const circuitsMap = dataset.circuits || {};
@@ -331,7 +373,7 @@
       (acc, g) => acc.concat((g.rounds || []).map((r) => r.tag).filter((t) => circuitsMap[t])),
       []
     );
-    const ssCfg = viewConfigs.size_scaling || {};
+    const ssCfg = getSizeScalingConfig(dataset, p.family, p.preset, p.codes);
     const scaleTags = Array.isArray(ssCfg.tags)
       ? ssCfg.tags.filter((t) => circuitsMap[t])
       : [];
@@ -681,7 +723,7 @@
           (acc, g) => acc.concat((g.rounds || []).map((r) => r.tag).filter((t) => circuitsMap[t])),
           []
         );
-        const ssCfg = viewConfigs.size_scaling || {};
+        const ssCfg = getSizeScalingConfig(dataset, state.family, state.preset, state.activeCodes);
         const scaleTags = Array.isArray(ssCfg.tags)
           ? ssCfg.tags.filter((t) => circuitsMap[t])
           : [];
@@ -948,13 +990,14 @@
       const allCircuitTags = Object.keys(circuitsMap);
       const viewConfigs = getViewConfigs(dataset);
       const rsCfg = viewConfigs.round_sweep || {};
-      const ssCfg = viewConfigs.size_scaling || {};
+      const ssCfg = getSizeScalingConfig(dataset, state.family, state.preset, state.activeCodes);
       const extraTradeoffTags = allCircuitTags.filter(
         (t) => circuitsMap[t] && circuitsMap[t].is_public === false && circuitsMap[t].iter === undefined
       );
       const scaleAllTags = Array.isArray(ssCfg.tags)
         ? ssCfg.tags.filter((t) => circuitsMap[t])
         : allCircuitTags.filter((t) => circuitsMap[t] && circuitsMap[t].is_public === false && circuitsMap[t].iter !== undefined);
+      const allScaleTagsAnyFamily = getAllSizeScalingTags(dataset);
       const rsweepTagList = Array.isArray(rsCfg.tags)
         ? rsCfg.tags.filter((t) => circuitsMap[t])
         : Array.isArray(rsCfg.groups)
@@ -966,7 +1009,7 @@
       const hasAnyTradeoffRec = (c) =>
         DEC_ORDER.some((d) => {
           const r = byKey[`${c}__${d}`];
-          return r && r.time_per_round > 0 && r.ler > 0;
+          return r && !r.timing_only && !r.projected && r.time_per_round > 0 && r.ler > 0;
         });
       const hasStageTelemetry = (c) =>
         Boolean((byKey[`${c}__O+`] && byKey[`${c}__O+`].telemetry_ok) || (byKey[`${c}__O`] && byKey[`${c}__O`].telemetry_ok));
@@ -1027,7 +1070,7 @@
               "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13", "cc_d15",
               "cc_d17", "cc_d19", "cc_d21", "cc_d23", "bb_d6", "bb_d12_gross",
               "bb_d12_gross_p0.004", "mitten_d10"
-            ].concat(scaleAllTags, extraTradeoffTags)
+            ].concat(allScaleTagsAnyFamily, extraTradeoffTags)
           ).filter((c) => circuitsMap[c] && hasStageTelemetry(c));
         }
       }
@@ -1179,9 +1222,11 @@
           dot.style.borderColor = dm.ring_color;
           dot.style.background = isAct ? dm.ring_color : "transparent";
           pill.appendChild(dot);
+          const dynLbl = ssCfg.decoder_labels && ssCfg.decoder_labels[dId];
           const txt = document.createElement("span");
           txt.textContent =
-            dId === "B"
+            (dynLbl && dynLbl.short) ||
+            (dId === "B"
               ? "[B] Base"
               : dId === "G"
               ? "[G] Gari Tesseract"
@@ -1197,7 +1242,9 @@
               ? "[T] Telescoping"
               : dId === "L"
               ? "[L] LDPC BP-OSD"
-              : "AQ Baseline";
+              : dId === "H"
+              ? dm.short_label || "Ref Decoder"
+              : "AQ Baseline");
           pill.appendChild(txt);
           pill.onclick = () => {
             if (isAct && state.activeDecoders.length > 1) {
@@ -1428,13 +1475,16 @@
       const plotW = Math.max(100, W - padL - padR);
       const plotH = Math.max(100, H - padT - padB);
 
-      const yKey = state.yNorm === "per_logical" ? "ler_per_logical" : "ler";
+      const isLogical = state.yNorm === "per_logical";
+      const yKey = isLogical ? "ler_per_logical" : "ler";
+      const yLoKey = isLogical ? "ler_per_logical_lo" : "ler_lo";
+      const yHiKey = isLogical ? "ler_per_logical_hi" : "ler_hi";
       const circuitsMap = dataset.circuits || {};
       const allowZeroErrUb =
         state.activeCodes.length === 1 ||
         state.activeCodes.every((c) => circuitsMap[c] && circuitsMap[c].allow_zero_err_ub === true);
       const shouldOmitTradeoffPoint = (cTag, r) => {
-        if (!r || !(r.time_per_round > 0) || !(r[yKey] > 0)) return true;
+        if (!r || r.timing_only || r.projected || !(r.time_per_round > 0) || !(r[yKey] > 0)) return true;
         if (!allowZeroErrUb && isZeroErrRec(r)) return true;
         return false;
       };
@@ -1452,8 +1502,8 @@
 
       let minX = Math.min(...pts.map((p) => p.time_per_round));
       let maxX = Math.max(...pts.map((p) => p.time_per_round));
-      let minY = Math.min(...pts.map((p) => (isZeroErrRec(p) ? p[yKey] : (p.ler_lo > 0 ? p.ler_lo : p[yKey] * 0.35))));
-      let maxY = Math.max(...pts.map((p) => (isZeroErrRec(p) ? p[yKey] : (p.ler_hi > 0 ? p.ler_hi : p[yKey] * 1.8))));
+      let minY = Math.min(...pts.map((p) => (isZeroErrRec(p) ? p[yKey] : (p[yLoKey] > 0 ? p[yLoKey] : p[yKey] * 0.35))));
+      let maxY = Math.max(...pts.map((p) => (isZeroErrRec(p) ? p[yKey] : (p[yHiKey] > 0 ? p[yHiKey] : p[yKey] * 1.8))));
 
       minX *= 0.45;
       maxX *= 2.4;
@@ -1617,11 +1667,13 @@
             ctx.fill();
             ctx.stroke();
           } else {
+            const rawLo = r[yLoKey] > 0 ? r[yLoKey] : Math.max(0, r[yKey] - r.ler_err_minus);
+            const rawHi = r[yHiKey] > 0 ? r[yHiKey] : r[yKey] + r.ler_err_plus;
             const clampBottom =
               (getErrCount(r) <= 6 && r.num_shots >= 5000 && r[yKey] <= minY * 25.0) ||
-              r[yKey] - r.ler_err_minus <= minY;
-            const yLo = mapY(clampBottom ? minY : Math.max(minY, r[yKey] - r.ler_err_minus));
-            const yHi = mapY(r[yKey] + r.ler_err_plus);
+              rawLo <= minY;
+            const yLo = mapY(clampBottom ? minY : Math.max(minY, rawLo));
+            const yHi = mapY(rawHi);
 
             ctx.save();
             ctx.strokeStyle = r.fill_color === "#f5c242" ? "#d99b00" : r.fill_color;
@@ -1817,10 +1869,9 @@
      * measured size are extrapolated with a power law in detector count, fitted to
      * measured points (requires two or more measured sizes).
      */
-    function getSizeScalingTimePtsForDecoder(decId) {
+    function getSizeScalingTimePtsForDecoder(decId, ssCfgArg) {
       const circuitsMap = dataset.circuits || {};
-      const viewConfigs = getViewConfigs(dataset);
-      const ssCfg = viewConfigs.size_scaling || {};
+      const ssCfg = ssCfgArg || getSizeScalingConfig(dataset, state.family, state.preset, state.activeCodes);
       const tags = Array.isArray(ssCfg.tags)
         ? ssCfg.tags.filter((t) => circuitsMap[t])
         : Object.keys(circuitsMap).filter((t) => circuitsMap[t] && circuitsMap[t].is_public === false && circuitsMap[t].iter !== undefined);
@@ -1838,8 +1889,9 @@
         const rec = byKey[`${t}__${decId}`];
         if (rec && rec.time_per_round && rec.time_per_round > 0) {
           const isProj = Boolean(rec.projected || rec.is_projected);
-          out.push({ tag: t, tIdx, val: rec.time_per_round, isProjected: isProj, rec });
-          if (!isProj && detCounts[t]) fitPts.push([Math.log(detCounts[t]), Math.log(rec.time_per_round)]);
+          const isProbe = Boolean(rec.timing_only);
+          out.push({ tag: t, tIdx, val: rec.time_per_round, isProjected: isProj, isTimingProbe: isProbe, rec });
+          if (!isProj && !isProbe && detCounts[t]) fitPts.push([Math.log(detCounts[t]), Math.log(rec.time_per_round)]);
           lastMeasuredIdx = tIdx;
         }
       });
@@ -1905,14 +1957,14 @@
       const botY0 = padT + subH + gapMid;
 
       const circuitsMap = dataset.circuits || {};
-      const viewConfigs = getViewConfigs(dataset);
-      const ssCfg = viewConfigs.size_scaling || {};
+      const ssCfg = getSizeScalingConfig(dataset, state.family, state.preset, state.activeCodes);
       const allScaleTags = Array.isArray(ssCfg.tags)
         ? ssCfg.tags.filter((c) => circuitsMap[c])
         : Object.keys(circuitsMap).filter((c) => circuitsMap[c] && circuitsMap[c].is_public === false && circuitsMap[c].iter !== undefined);
       const tags = allScaleTags.filter((c) => state.activeCodes.includes(c));
       if (tags.length === 0) return;
       const ssDecOrder = Array.isArray(ssCfg.decoders) ? ssCfg.decoders : SIZE_SCALING_DEC_ORDER;
+      const dynLabels = ssCfg.decoder_labels || {};
 
       const isLogical = state.yNorm === "per_logical";
       const yKey = isLogical ? "ler_per_logical" : "ler";
@@ -1923,7 +1975,7 @@
         if (!state.activeDecoders.includes(dId)) return;
         tags.forEach((t) => {
           const rec = byKey[`${t}__${dId}`];
-          if (!rec || rec.projected || !(rec.num_shots > 0) || !(rec[yKey] > 0)) return;
+          if (!rec || rec.projected || rec.timing_only || (!(rec.num_shots > 0) && !rec.reference_only) || !(rec[yKey] > 0)) return;
           if (!isZeroErrRec(rec) && rec.p_shot >= 0.5) return;
           const v = rec[yKey];
           const s = isZeroErrRec(rec) ? 0 : (rec[sigKey] || 0);
@@ -1993,21 +2045,25 @@
 
       const drawnLerSeries = [];
       const scaleUbPts = [];
+      const tagHasLerPoint = {};
       lerSeries.forEach((s) => {
         const pts = [];
         tags.forEach((t, tIdx) => {
           const rec = byKey[`${t}__${s.id}`];
-          if (!rec || rec.projected || !(rec.num_shots > 0) || !(rec[yKey] > 0)) return;
+          if (!rec || rec.projected || rec.timing_only || (!(rec.num_shots > 0) && !rec.reference_only) || !(rec[yKey] > 0)) return;
           const px = xPosForIdx(tIdx);
           const py = mapYTop(rec[yKey]);
           if (isZeroErrRec(rec)) {
             scaleUbPts.push({ x: px, y: py, val: rec[yKey], color: s.color, rec });
-          } else if (rec.p_shot < 0.5) {
+            tagHasLerPoint[t] = true;
+          } else if (rec.reference_only || rec.p_shot < 0.5) {
             pts.push({ x: px, y: py, rec, t });
+            tagHasLerPoint[t] = true;
           }
         });
         if (pts.length === 0) return;
-        drawnLerSeries.push(s);
+        const seriesLbl = (dynLabels[s.id] && dynLabels[s.id].label) || (pts[0].rec && pts[0].rec.reference_only && pts[0].rec.decoder_legend) || s.label;
+        drawnLerSeries.push(Object.assign({}, s, { label: seriesLbl }));
 
         if (pts.length > 1) {
           ctx.save();
@@ -2027,20 +2083,22 @@
           const rec = pt.rec;
           const val = rec[yKey];
           const sig = rec[sigKey] || 0;
-          const yTop = mapYTop(val + sig);
-          const yBot = mapYTop(Math.max(minYTop, val - sig));
           const lowStat = isLowStatRec(rec);
 
-          ctx.strokeStyle = s.color;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(pt.x, yTop);
-          ctx.lineTo(pt.x, yBot);
-          ctx.moveTo(pt.x - 4, yTop);
-          ctx.lineTo(pt.x + 4, yTop);
-          ctx.moveTo(pt.x - 4, yBot);
-          ctx.lineTo(pt.x + 4, yBot);
-          ctx.stroke();
+          if (sig > 0) {
+            const yTop = mapYTop(val + sig);
+            const yBot = mapYTop(Math.max(minYTop, val - sig));
+            ctx.strokeStyle = s.color;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(pt.x, yTop);
+            ctx.lineTo(pt.x, yBot);
+            ctx.moveTo(pt.x - 4, yTop);
+            ctx.lineTo(pt.x + 4, yTop);
+            ctx.moveTo(pt.x - 4, yBot);
+            ctx.lineTo(pt.x + 4, yBot);
+            ctx.stroke();
+          }
 
           if (lowStat) {
             ctx.fillStyle = "#ffffff";
@@ -2070,6 +2128,26 @@
             record: rec
           });
         });
+      });
+
+      // Mark timing-only columns clearly on Panel (a) instead of showing an empty gap or huge UB.
+      tags.forEach((t, tIdx) => {
+        if (tagHasLerPoint[t]) return;
+        const probeRec = byKey[`${t}__O`] || byKey[`${t}__O+`];
+        if (!probeRec || !probeRec.timing_only) return;
+        const px = xPosForIdx(tIdx);
+        ctx.save();
+        ctx.fillStyle = "rgba(148, 163, 184, 0.08)";
+        ctx.fillRect(px - groupW * 0.42, topY0, groupW * 0.84, subH);
+        ctx.fillStyle = "#64748b";
+        ctx.font = "600 9px 'Google Sans', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const nStr = probeRec.num_shots ? `(${probeRec.num_shots}-shot timing probe)` : "(timing probe only)";
+        ctx.fillText("Timing probe only", px, topY0 + subH * 0.46);
+        ctx.font = "500 8.2px 'Google Sans', sans-serif";
+        ctx.fillText(nStr, px, topY0 + subH * 0.56);
+        ctx.restore();
       });
 
       if (scaleUbPts.length > 0) {
@@ -2104,10 +2182,12 @@
       if (drawnLerSeries.length > 0) {
         ctx.font = "500 8.5px 'Google Sans', sans-serif";
         const noteW = ctx.measureText(LOW_STAT_NOTE).width + 16;
+        ctx.font = "500 9.2px 'Google Sans', sans-serif";
+        const maxLblW = Math.max(...drawnLerSeries.map((s) => ctx.measureText(s.label).width + 44));
         const legX = padL + 10;
         const legH = drawnLerSeries.length * 16 + 24;
         const legY = topY0 + subH - legH - 6;
-        const legW = Math.max(215, noteW);
+        const legW = Math.max(215, noteW, maxLblW);
         ctx.save();
         ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
         ctx.fillRect(legX, legY, legW, legH);
@@ -2159,24 +2239,31 @@
       // -----------------------------------------------------------------------
       // PANEL (b) - BOTTOM: Decode CPU Time per Round (Measured + Projected)
       // -----------------------------------------------------------------------
+      const timeDecList = ["B", "G", "M", "R", "O", "O+", "L"].filter((d) => state.activeDecoders.includes(d));
+      const timeSeriesMap = {};
+      const allTimeVals = [];
+      let anyTimeProj = false;
+      let anyTimeProbe = false;
+      timeDecList.forEach((dId) => {
+        const pts = getSizeScalingTimePtsForDecoder(dId, ssCfg).filter((pt) => tags.includes(pt.tag));
+        timeSeriesMap[dId] = pts;
+        pts.forEach((pt) => {
+          allTimeVals.push(pt.val);
+          if (pt.isProjected) anyTimeProj = true;
+          if (pt.isTimingProbe) anyTimeProbe = true;
+        });
+      });
+
       ctx.fillStyle = "#202124";
       ctx.font = "600 11.5px 'Google Sans', 'DM Sans', sans-serif";
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
-      ctx.fillText(
-        "(b) Decode CPU Time per Round (seconds) vs. Circuit Size (Solid = Measured, Dashed/Hollow = Projected)",
-        padL,
-        botY0 - 4
-      );
-
-      const timeDecList = ["B", "G", "M", "R", "O", "O+", "L"].filter((d) => state.activeDecoders.includes(d));
-      const timeSeriesMap = {};
-      const allTimeVals = [];
-      timeDecList.forEach((dId) => {
-        const pts = getSizeScalingTimePtsForDecoder(dId).filter((pt) => tags.includes(pt.tag));
-        timeSeriesMap[dId] = pts;
-        pts.forEach((pt) => allTimeVals.push(pt.val));
-      });
+      const botSub = anyTimeProbe && !anyTimeProj
+        ? "(b) Decode CPU Time per Round (seconds) vs. Circuit Size (Solid = Full Sweep, Dashed/Hollow = Timing Probe)"
+        : anyTimeProbe
+        ? "(b) Decode CPU Time per Round (seconds) vs. Circuit Size (Solid = Measured, Dashed/Hollow = Projected / Timing Probe)"
+        : "(b) Decode CPU Time per Round (seconds) vs. Circuit Size (Solid = Measured, Dashed/Hollow = Projected)";
+      ctx.fillText(botSub, padL, botY0 - 4);
 
       const minTime = allTimeVals.length > 0 ? Math.min(...allTimeVals) * 0.45 : 1e-4;
       const maxTime = allTimeVals.length > 0 ? Math.max(...allTimeVals) * 2.5 : 1e4;
@@ -2227,7 +2314,7 @@
         const pts = timeSeriesMap[s.id] || [];
         if (pts.length === 0) return;
 
-        // Draw segments (solid if both endpoints are measured, dashed if target is projected)
+        // Draw segments (solid if both endpoints are measured, dashed if either endpoint is projected or timing probe)
         for (let i = 0; i < pts.length - 1; i++) {
           const p0 = pts[i];
           const p1 = pts[i + 1];
@@ -2239,7 +2326,7 @@
           ctx.save();
           ctx.strokeStyle = s.color;
           ctx.lineWidth = s.id === "O" || s.id === "O+" ? 2.6 : 2.0;
-          ctx.setLineDash(p1.isProjected || p0.isProjected ? [5, 3] : []);
+          ctx.setLineDash(p1.isProjected || p0.isProjected || p1.isTimingProbe || p0.isTimingProbe ? [5, 3] : []);
           ctx.beginPath();
           ctx.moveTo(x0, y0);
           ctx.lineTo(x1, y1);
@@ -2247,12 +2334,12 @@
           ctx.restore();
         }
 
-        // Draw markers (filled if measured, hollow/open if projected)
+        // Draw markers (filled if measured, hollow/open if projected or timing probe)
         pts.forEach((pt) => {
           const px = xPosForIdx(tags.indexOf(pt.tag));
           const py = mapYBot(pt.val);
           ctx.save();
-          if (pt.isProjected) {
+          if (pt.isProjected || pt.isTimingProbe) {
             ctx.fillStyle = "#ffffff";
             ctx.strokeStyle = s.color;
             ctx.lineWidth = 2.0;
@@ -2290,9 +2377,9 @@
 
       // Legend for Panel (b)
       if (timeStyles.length > 0) {
-        const cols = 2;
+        const cols = timeStyles.length > 3 ? 2 : 1;
         const rows = Math.ceil(timeStyles.length / cols);
-        const colW = 184;
+        const colW = 205;
         const rowH = 14.5;
         const legW = cols * colW + 10;
         const legH = rows * rowH + 8;
@@ -2314,6 +2401,7 @@
           const ix = legX + 6 + cIdx * colW;
           const iy = legY + 10 + rIdx * rowH;
           const hasProj = (timeSeriesMap[s.id] || []).some((p) => p.isProjected);
+          const hasProbe = (timeSeriesMap[s.id] || []).some((p) => p.isTimingProbe);
 
           ctx.save();
           ctx.strokeStyle = s.color;
@@ -2336,7 +2424,12 @@
           ctx.font = "500 8.6px 'Google Sans', sans-serif";
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
-          ctx.fillText(hasProj ? `${s.short} (meas.+proj.)` : `${s.short} (measured)`, ix + 24, iy);
+          const tLegLbl = hasProj
+            ? `${s.short} (meas.+proj.)`
+            : hasProbe
+            ? `${s.short} (hollow: timing probe)`
+            : `${s.short} (measured)`;
+          ctx.fillText(tLegLbl, ix + 24, iy);
         });
         ctx.restore();
       }
@@ -2362,11 +2455,13 @@
         ctx.stroke();
 
         ctx.fillStyle = "#202124";
-        ctx.font = "600 9.8px 'Google Sans', sans-serif";
+        ctx.font = tags.length >= 5 ? "600 9.0px 'Google Sans', sans-serif" : "600 9.8px 'Google Sans', sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
         const xTickLbl = cm && cm.iter !== undefined && cm.iter !== null
-          ? `iter=${cm.iter} (n=${cm.n}, k=${cm.k})`
+          ? (cm.d !== undefined && cm.d !== null
+              ? `d=${cm.d}, iter=${cm.iter} (q=${cm.q || cm.n}, k=${cm.k})`
+              : `iter=${cm.iter} (n=${cm.n}, k=${cm.k})`)
           : ((cm && cm.short_label) || t);
         ctx.fillText(xTickLbl, cx, botY0 + subH + 6);
       });
@@ -2531,7 +2626,7 @@
       const hiKey = isLogical ? "ler_per_logical_hi" : "ler_hi";
 
       const activeSeries = SERIES_STYLE_7.filter(
-        (s) => s.id !== "AQ" && state.activeDecoders.includes(s.id)
+        (s) => s.id !== "AQ" && s.id !== "H" && state.activeDecoders.includes(s.id)
       );
 
       const topSeriesPts = {};
@@ -3200,14 +3295,23 @@
         const toPerLogical = (pBlk) => (isLogical ? 1 - Math.pow(Math.max(0, 1 - pBlk), 1 / k) : pBlk);
         if (e <= 0) {
           const ub = toPerLogical(1 - Math.pow(0.05, 1 / n));
-          return { val: ub, ub: true, sig: 0, label: `<${(ub * 100).toFixed(3)}%` };
+          const ubPct = ub * 100;
+          const ubLbl = ubPct >= 0.01 ? `<${ubPct.toFixed(3)}%` : `<${ub.toExponential(1)}`;
+          return { val: ub, ub: true, sig: 0, label: ubLbl };
         }
         const pBlk = e / n;
         const p = toPerLogical(pBlk);
         const sigBlk = Math.sqrt((pBlk * (1 - pBlk)) / n);
         const sig = isLogical ? sigBlk / k : sigBlk;
         const pct = p * 100;
-        const lbl = pct >= 10 ? `${pct.toFixed(1)}%` : pct >= 0.1 ? `${pct.toFixed(2)}%` : `${pct.toFixed(3)}%`;
+        const lbl =
+          pct >= 10
+            ? `${pct.toFixed(1)}%`
+            : pct >= 0.1
+            ? `${pct.toFixed(2)}%`
+            : pct >= 0.01
+            ? `${pct.toFixed(3)}%`
+            : p.toExponential(1);
         return { val: p, ub: false, sig, label: lbl };
       }
 
@@ -3491,9 +3595,21 @@
         : "n/a";
       const lerStr = r.projected
         ? "projected (timing only)"
+        : r.timing_only
+        ? `timing probe only (0/${r.num_shots} err)`
+        : r.reference_only
+        ? `${formatSci(r.ler)} (reference)`
         : r.ler_upper_bound
         ? `< ${formatSci(r.ler)} (95% upper bound)`
         : `${formatSci(r.ler)} ± ${formatSci(r.ler_1sigma, 1)}`;
+      const shotsStr = r.projected
+        ? "Projected"
+        : r.reference_only
+        ? "n/a (reference)"
+        : Number(r.num_shots || 0).toLocaleString();
+      const perLogStr = r.projected || r.timing_only
+        ? "n/a"
+        : (r.ler_upper_bound ? "< " : "") + formatSci(r.ler_per_logical) + ` (k=${r.k})`;
       const timeStr = r.time_per_shot
         ? `${formatTime(r.time_per_shot)} (${formatTime(r.time_per_round)}/rnd)`
         : r.gpu_serial_mean_us
@@ -3522,11 +3638,11 @@
           <span class="tviz-tooltip-key">Physical Noise p:</span>
           <span class="tviz-tooltip-val">${r.p || 0.001} (d=${r.d || "n/a"}, r=${r.r || "n/a"})</span>
           <span class="tviz-tooltip-key">Sampled Shots:</span>
-          <span class="tviz-tooltip-val">${r.projected ? "Projected" : Number(r.num_shots || 0).toLocaleString()}</span>
+          <span class="tviz-tooltip-val">${shotsStr}</span>
           <span class="tviz-tooltip-key">Block LER / Rnd:</span>
           <span class="tviz-tooltip-val">${lerStr}</span>
           <span class="tviz-tooltip-key">Per-Logical LER:</span>
-          <span class="tviz-tooltip-val">${r.projected ? "n/a" : (r.ler_upper_bound ? "< " : "") + formatSci(r.ler_per_logical)} (k=${r.k})</span>
+          <span class="tviz-tooltip-val">${perLogStr}</span>
           <span class="tviz-tooltip-key">${timeLabel}</span>
           <span class="tviz-tooltip-val">${timeStr}</span>
           ${speedupStr !== "n/a" ? `<span class="tviz-tooltip-key">Speedup:</span><span class="tviz-tooltip-val" style="color:#4ade80;font-weight:700;">${speedupStr}</span>` : ""}${stageRows}

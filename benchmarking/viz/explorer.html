@@ -177,9 +177,9 @@
     <span>Static Exporter: <code>python3 benchmarking/viz/export_static.py</code></span>
   </footer>
 
-  <script src="datasets.js?v=20261129_1926"></script>
-  <script src="plot_widget.js?v=20261129_1926"></script>
-  <script src="oplus_funnel_widget.js?v=20261129_1926"></script>
+  <script src="datasets.js?v=20261202_1520"></script>
+  <script src="plot_widget.js?v=20261202_1520"></script>
+  <script src="oplus_funnel_widget.js?v=20261202_1520"></script>
   <script>
     (function () {
       var ds = window.TESSERACT_VIZ_DATASETS || window.TESSERACT_DATASETS || {};
@@ -437,6 +437,12 @@
               match = pr.preset === state.preset;
             } else {
               match = (pr.code === "all_families") ? state.codes.indexOf("bb_d6") !== -1 : state.codes.indexOf("bb_d6") === -1;
+            }
+          } else if (match && state.view === "size_scaling") {
+            if (pr.family && state.family) {
+              match = pr.family === state.family;
+            } else if (pr.preset && state.preset) {
+              match = pr.preset === state.preset;
             }
           } else if (match && pr.preset && state.preset) {
             match = pr.preset === state.preset;
