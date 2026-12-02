@@ -118,6 +118,7 @@ DECODER_META: Dict[str, Dict[str, Any]] = {
     "B": _dec("B", "baseline", "[B] Baseline Tesseract", "[B] Baseline Tesseract (beam 20)", "#111111"),
     "G": _dec("G", "gari", "[G] Gari Tesseract", "[G] Gari Tesseract (Gari DEM + detector orders, beam 5)", "#108000"),
     "M": _dec("M", "multipass_tesseract", "[M] Multi-Pass Tesseract", "[M] Multi-Pass Tesseract (2 passes, beam 20, 21 orders)", "#0055cc"),
+    "P": _dec("P", "pure_mp_bposd", "[P] Pure MP BP-OSD", "[P] Pure MP BP-OSD (2-pass O10/W2, no relay/traj)", "#0284c7", (-10, -10)),
     "O": _dec("O", "mp_bp_osd", "[O] Tesseract-BP-OSD", "[O] Tesseract-BP-OSD (2-pass BP + OSD)", "#008080"),
     "O+": _dec("O+", "mp_bp_osd_plus", "[O+] Tesseract BP-OSD+", "[O+] Tesseract BP-OSD+ (BP-OSD + Tesseract fallback)", "#d97706", (10, -10)),
     "R": _dec("R", "relay_bp", "[R] Relay-BP", "[R] Relay-BP (external, relay_bp)", "#e66100"),
@@ -409,6 +410,7 @@ DECODER_CODE_TO_ID: Dict[str, str] = {
     "[B]": "B",
     "[G]": "G",
     "[M]": "M",
+    "[P]": "P",
     "[O]": "O",
     "[O+]": "O+",
     "[R]": "R",
@@ -419,6 +421,7 @@ DECODER_CODE_TO_ID: Dict[str, str] = {
     "B": "B",
     "G": "G",
     "M": "M",
+    "P": "P",
     "O": "O",
     "O+": "O+",
     "R": "R",
@@ -429,6 +432,7 @@ DECODER_CODE_TO_ID: Dict[str, str] = {
     "baseline": "B",
     "gari": "G",
     "multipass_tesseract": "M",
+    "pure_mp_bposd": "P",
     "mp_bp_osd": "O",
     "mp_bp_osd_plus": "O+",
     "tesseract_bposd_plus": "O+",
@@ -742,7 +746,7 @@ def _enrich_single_row(
     return rec
 
 
-PUBLIC_FIXED_P_FILES = ["color_codes.json", "bivariate_bicycle.json", "mitten.json", "ldpc_bposd.json"]
+PUBLIC_FIXED_P_FILES = ["color_codes.json", "bivariate_bicycle.json", "mitten.json", "ldpc_bposd.json", "pure_mp_bposd.json"]
 AUX_DATA_FILES = {
     "ablation_4circuits_results.json",
     "ablation_internal_4circuits.json",
@@ -1266,6 +1270,8 @@ def load_all_enriched_data(public_only: bool = True) -> Dict[Tuple[str, str], Di
         else "ldpc_bposd.json"
     )
     fixed_p_files.append(ldpc_name)
+    if (DATA_DIR / "pure_mp_bposd.json").exists():
+        fixed_p_files.append("pure_mp_bposd.json")
 
     extra_names = {p.name for p in extra_paths}
     fam_idx = 0
@@ -1416,7 +1422,7 @@ def load_psweep_records(
                 r_copy["p"] = 0.001
                 psweep_map[(base_tag, 0.001, dec_id)] = r_copy
 
-    for ps_fname, default_base_tag in [("bb_d6_psweep.json", "bb_d6"), ("bb_gross_psweep.json", "bb_d12_gross"), ("ldpc_bposd.json", "bb_d12_gross")]:
+    for ps_fname, default_base_tag in [("bb_d6_psweep.json", "bb_d6"), ("bb_gross_psweep.json", "bb_d12_gross"), ("ldpc_bposd.json", "bb_d12_gross"), ("pure_mp_bposd.json", "bb_d12_gross")]:
         ps_path = DATA_DIR / ps_fname
         if not ps_path.exists():
             continue
@@ -1431,7 +1437,7 @@ def load_psweep_records(
             raw_tag = str(row.get("tag") or "")
             if public_only and _is_internal_tag(raw_tag):
                 continue
-            if ps_fname == "ldpc_bposd.json" and not raw_tag.startswith("bb_"):
+            if ps_fname in ("ldpc_bposd.json", "pure_mp_bposd.json") and not raw_tag.startswith("bb_"):
                 continue
             dec_id = _resolve_dec_id(row)
             if dec_id is None:
@@ -5495,9 +5501,13 @@ def write_datasets_js(
     target_viz_dir.mkdir(parents=True, exist_ok=True)
 
     records_list = [by_key[k] for k in sorted(by_key.keys())]
+    seen_rec_keys = set(by_key.keys())
     for pr in psweep_records:
         if abs(float(pr.get("p") or 0.001) - 0.001) > 1e-7:
-            records_list.append(pr)
+            rk = (pr["tag"], pr["decoder_id"])
+            if rk not in seen_rec_keys:
+                seen_rec_keys.add(rk)
+                records_list.append(pr)
     recs_str = ",\n    ".join(json.dumps(r) for r in records_list)
     psweep_str = ",\n    ".join(json.dumps(r) for r in psweep_records)
     clean_entries = [e for e in provenance_entries if e]
@@ -5594,7 +5604,7 @@ def generate_all(
                     if marker in html_txt and "internal_presets.js" not in html_txt:
                         html_txt = html_txt.replace(
                             marker,
-                            '<script src="internal_presets.js?v=20261202_1815"></script>\n  ' + marker,
+                            '<script src="internal_presets.js?v=20261202_1945"></script>\n  ' + marker,
                             1,
                         )
                     dst_asset.write_text(html_txt)

@@ -17,9 +17,9 @@
 (function () {
   "use strict";
 
-  const DEC_ORDER = ["B", "G", "M", "O", "O+", "R", "T", "L"];
-  const SCALING_DEC_ORDER = ["B", "G", "M", "R", "O", "O+", "L"];
-  const SIZE_SCALING_DEC_ORDER = ["AQ", "H", "O+", "O", "M", "R", "G", "B", "L"];
+  const DEC_ORDER = ["B", "G", "M", "P", "O", "O+", "R", "T", "L"];
+  const SCALING_DEC_ORDER = ["B", "G", "M", "R", "P", "O", "O+", "L"];
+  const SIZE_SCALING_DEC_ORDER = ["AQ", "H", "O+", "O", "P", "M", "R", "G", "B", "L"];
   const ROUND_SWEEP_DEC_ORDER = ["B", "M", "O", "O+"];
 
   const SERIES_STYLE_7 = [
@@ -31,6 +31,7 @@
     { id: "R", label: "[R] Relay-BP", short: "[R] Relay-BP", color: "#E66100", shape: "P", dash: [3, 3], lw: 2.0 },
     { id: "T", label: "[T] Telescoping-BP", short: "[T] Telescoping-BP", color: "#7B3F00", shape: "p", dash: [5, 2], lw: 2.0 },
     { id: "L", label: "[L] LDPC BP-OSD (stimbposd)", short: "[L] LDPC BP-OSD", color: "#8E24AA", shape: "*", dash: [2, 2], lw: 2.0 },
+    { id: "P", label: "[P] Pure MP BP-OSD (O10/W2, no relay/traj)", short: "[P] Pure MP-OSD", color: "#0284C7", shape: "o", dash: [4, 2], lw: 2.1 },
     { id: "O", label: "[O] Tesseract-BP-OSD", short: "[O] BP-OSD", color: "#008080", shape: "s", dash: [], lw: 2.6 },
     { id: "O+", label: "[O+] Tesseract BP-OSD+", short: "[O+] BP-OSD+", color: "#D97706", shape: "P", dash: [], lw: 2.6 }
   ];
@@ -554,10 +555,10 @@
         : mode === "cc_scaling" || mode === "bb_psweep"
         ? Array.isArray(p.decoders)
           ? Array.from(new Set(p.decoders.filter((d) => SCALING_DEC_ORDER.includes(d))))
-          : ["B", "G", "M", "R", "O", "O+", "L"]
+          : ["B", "G", "M", "R", "P", "O", "O+", "L"]
         : Array.isArray(p.decoders)
         ? Array.from(new Set(p.decoders.filter((d) => DEC_ORDER.includes(d))))
-        : ["B", "G", "M", "O", "O+", "R", "T", "L"];
+        : ["B", "G", "M", "P", "O", "O+", "R", "T", "L"];
 
     let stageDecoder = "O";
     if (Array.isArray(p.decoders) && (p.decoders.includes("O+") || p.decoders.includes("O"))) {
@@ -574,12 +575,12 @@
     let plotTitle = p.title || "";
     if (!plotTitle) {
       if (mode === "cc_scaling") {
-        plotTitle = "Superdense Color Codes (d = 3 .. 23, p = 0.001) · [B], [G], [M], [R], [L], [O], [O+] (No Telescopic)";
+        plotTitle = "Superdense Color Codes (d = 3 .. 23, p = 0.001) · [B], [G], [M], [R], [P], [O], [O+], [L] (No Telescopic)";
       } else if (mode === "bb_psweep") {
         plotTitle =
           bbCode === "bb_d12_gross"
-            ? "Gross Code [[144, 12, 12]] (d = 12, p = 0.001..0.005) · [B], [G], [M], [R], [L], [O], [O+]"
-            : "Bivariate Bicycle [[72, 12, 6]] (d = 6, p = 0.001..0.005) · [B], [G], [M], [R], [L], [O], [O+]";
+            ? "Gross Code [[144, 12, 12]] (d = 12, p = 0.001..0.005) · [B], [G], [M], [R], [P], [O], [O+], [L]"
+            : "Bivariate Bicycle [[72, 12, 6]] (d = 6, p = 0.001..0.005) · [B], [G], [M], [R], [P], [O], [O+], [L]";
       } else if (mode === "stage_breakdown") {
         const decLbl = stageDecoder === "O+" ? "[O+] Tesseract BP-OSD+" : "[O] Tesseract-BP-OSD";
         plotTitle =
@@ -789,12 +790,12 @@
                 "cc_d3", "cc_d5", "cc_d7", "cc_d9", "cc_d11", "cc_d13",
                 "cc_d15", "cc_d17", "cc_d19", "cc_d21", "cc_d23"
               ].filter((c) => circuitsMap[c]);
-              state.activeDecoders = ["B", "G", "M", "R", "O", "O+", "L"];
+              state.activeDecoders = ["B", "G", "M", "R", "P", "O", "O+", "L"];
             } else if (m.id === "bb_psweep") {
               state.family = "bb";
               state.bbCode = state.bbCode || "bb_d6";
               state.activeCodes = [state.bbCode];
-              state.activeDecoders = ["B", "G", "M", "R", "O", "O+", "L"];
+              state.activeDecoders = ["B", "G", "M", "R", "P", "O", "O+", "L"];
             } else if (m.id === "round_sweep") {
               state.family = rsCfg.family || "";
               state.preset = rsCfg.preset_id || "";
@@ -813,7 +814,7 @@
               if (state.activeCodes.length === 0) {
                 state.activeCodes = ["cc_d5", "cc_d7", "cc_d9"].filter((c) => circuitsMap[c]);
               }
-              state.activeDecoders = ["B", "G", "M", "O", "O+", "R", "T", "L"];
+              state.activeDecoders = ["B", "G", "M", "P", "O", "O+", "R", "T", "L"];
             }
             renderToolbar();
             draw();
@@ -1291,6 +1292,8 @@
               ? "[G] Gari Tesseract"
               : dId === "M"
               ? "[M] MP-Tess"
+              : dId === "P"
+              ? "[P] Pure MP-OSD"
               : dId === "O"
               ? "[O] BP-OSD"
               : dId === "O+"
@@ -1593,7 +1596,7 @@
         .filter((d) => state.activeDecoders.includes(d))
         .map((d) => `[${d}]`)
         .join(" -> ");
-      const extActive = ["R", "T", "L"].filter((d) => state.activeDecoders.includes(d)).map((d) => `[${d}]`);
+      const extActive = ["P", "R", "T", "L"].filter((d) => state.activeDecoders.includes(d)).map((d) => `[${d}]`);
       const extSuffix = extActive.length > 0 ? ` · Standalone: ${extActive.join(", ")}` : "";
       const titleStr =
         state.yNorm === "per_logical"
@@ -1770,8 +1773,8 @@
             }
           }
 
-          // Badge letter (offset [R], [T], [L] to the left; [O+] below-right to separate from [O])
-          const isExt = dId === "R" || dId === "T" || dId === "L";
+          // Badge letter (offset [P], [R], [T], [L] to the left; [O+] below-right to separate from [O])
+          const isExt = dId === "P" || dId === "R" || dId === "T" || dId === "L";
           const bx = cx + (isExt ? -10 : 10);
           const by = cy + (dId === "T" || dId === "L" || dId === "O+" ? 10 : -10);
           const badgeR = dId.length > 1 ? 8.2 : 7.2;
@@ -2298,7 +2301,7 @@
       // -----------------------------------------------------------------------
       // PANEL (b) - BOTTOM: Decode CPU Time per Round (Measured + Projected)
       // -----------------------------------------------------------------------
-      const timeDecList = ["B", "G", "M", "R", "O", "O+", "L"].filter((d) => state.activeDecoders.includes(d));
+      const timeDecList = ["B", "G", "M", "R", "P", "O", "O+", "L"].filter((d) => state.activeDecoders.includes(d));
       const timeSeriesMap = {};
       const allTimeVals = [];
       let anyTimeProj = false;
@@ -3248,8 +3251,8 @@
         legendPos: "top-left",
         topTitle: (isLog) =>
           isLog
-            ? "(a) Per-Logical LER per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [O])"
-            : "(a) Logical Error Rate per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [O])",
+            ? "(a) Per-Logical LER per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [P], [O], [O+], [L])"
+            : "(a) Logical Error Rate per Round vs. Distance d (SI1000 p = 0.001 · [B], [G], [M], [R], [P], [O], [O+], [L])",
         botTitle: "(b) Decode CPU Time per Round (seconds) vs. Distance d (Hollow + Dashed = <=64-Shot Timing Estimates at d>=15)",
         xLabel: `Code Distance d (Superdense Color Code Z-Memory, r = d, d=${minD}..${maxD})`,
         xTicks: distances.map((d) => ({ val: d, label: `d=${d}` })),
