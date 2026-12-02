@@ -1039,7 +1039,7 @@
               <rect x="22" y="30" width="412" height="22" rx="4" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.2" />
               <rect x="22" y="30" width="166" height="22" rx="4" fill="#DBEAFE" stroke="#1967D2" stroke-width="1.5" />
               <text x="105" y="45" text-anchor="middle" font-family="'Space Mono',monospace" font-size="8.6" font-weight="700" fill="#1967D2">
-                Adaptive K* = max(128, 4 i_sat)
+                Horizon K* = min(N, 1.2 M)
               </text>
               <text x="310" y="45" text-anchor="middle" font-family="'DM Sans',sans-serif" font-size="9.2" font-weight="600" fill="#64748B">
                 Remaining N &minus; K* columns skipped (exact fallback)
@@ -1077,10 +1077,10 @@
                 only the 2..6 nonzeros of column c via ctzll.
               </text>
               <text x="210" y="119" font-family="'DM Sans',sans-serif" font-size="9.3" fill="#334155">
-                &bull; Adaptive K*: sizes Relay partial sort from
+                &bull; Horizon K*: std::nth_element sorts top 1.2M
               </text>
               <text x="210" y="133" font-family="'DM Sans',sans-serif" font-size="9.3" fill="#334155">
-                t* saturation index i_sat + seed pruning!
+                columns + expands past K* if needed!
               </text>
 
               <!-- Right Box: 3 Progression C Steps with CLI Flags -->
@@ -1110,7 +1110,7 @@
                 C3: +Shot-Adaptive K* Partial Sort &amp; Seed Pruning (--osd-partial-sort)
               </text>
               <text x="486" y="140" font-family="'DM Sans',sans-serif" font-size="9.3" font-weight="600" fill="#14532D">
-                K* = max(128, 4 i_sat) nth_element + skip Relay RREF on w &le; 2 agreement
+                K* = min(N, 1.2M) nth_element + skip Relay RREF on w &le; 2 agreement
               </text>
             </svg>
           </div>
