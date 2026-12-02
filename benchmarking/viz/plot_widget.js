@@ -340,6 +340,25 @@
     return viewConfigs.size_scaling || {};
   }
 
+  function getBasisGroupForFamily(dataset, family, codes) {
+    const viewConfigs = getViewConfigs(dataset);
+    const groups = viewConfigs.basis_groups || {};
+    const circuitsMap = (dataset && dataset.circuits) || {};
+    let fam = family || "";
+    if (!fam && Array.isArray(codes) && codes.length > 0) {
+      fam = (circuitsMap[codes[0]] && circuitsMap[codes[0]].family) || "";
+    }
+    if (!fam) return null;
+    const entries = Object.values(groups);
+    for (let i = 0; i < entries.length; i++) {
+      const g = entries[i];
+      if (g && Array.isArray(g.bases) && g.bases.some((b) => b.family === fam)) {
+        return g;
+      }
+    }
+    return null;
+  }
+
   function getAllSizeScalingTags(dataset) {
     const circuitsMap = (dataset && dataset.circuits) || {};
     const viewConfigs = getViewConfigs(dataset);
@@ -911,6 +930,46 @@
 
       const rightControls = document.createElement("div");
       rightControls.className = "tviz-toolbar-row";
+
+      if (state.mode === "size_scaling" || state.mode === "tradeoff") {
+        const basisGroup = getBasisGroupForFamily(dataset, state.family, state.activeCodes);
+        if (basisGroup && Array.isArray(basisGroup.bases) && basisGroup.bases.length >= 2) {
+          const bLbl = document.createElement("span");
+          bLbl.className = "tviz-group-label";
+          bLbl.textContent = "Basis:";
+          rightControls.appendChild(bLbl);
+
+          const circuitsMap = dataset.circuits || {};
+          const curFam = state.family || (state.activeCodes[0] && circuitsMap[state.activeCodes[0]] && circuitsMap[state.activeCodes[0]].family) || "";
+          basisGroup.bases.forEach((bEntry) => {
+            const bBtn = document.createElement("button");
+            const isActive = bEntry.family === curFam;
+            bBtn.className = "tviz-pill" + (isActive ? " active" : "");
+            bBtn.textContent = bEntry.label || bEntry.basis;
+            bBtn.title = `Switch to ${bEntry.label || bEntry.basis} circuits`;
+            bBtn.onclick = () => {
+              if (bEntry.family === state.family) return;
+              state.family = bEntry.family;
+              if (state.mode === "tradeoff") {
+                state.preset = bEntry.tradeoff_preset || bEntry.preset;
+                state.activeCodes = (bEntry.tradeoff_codes || bEntry.codes || []).filter((c) => circuitsMap[c]);
+                state.activeDecoders = (bEntry.tradeoff_decoders || bEntry.decoders || []).slice();
+              } else {
+                state.preset = bEntry.preset;
+                state.activeCodes = (bEntry.codes || []).filter((c) => circuitsMap[c]);
+                state.activeDecoders = (bEntry.decoders || []).slice();
+              }
+              state.zoom = 1.0;
+              state.panX = 0;
+              state.panY = 0;
+              renderToolbar();
+              draw();
+              notifyStateChange();
+            };
+            rightControls.appendChild(bBtn);
+          });
+        }
+      }
 
       if (state.mode === "tradeoff") {
         const xBtn = document.createElement("button");

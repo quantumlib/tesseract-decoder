@@ -896,6 +896,74 @@ def _extra_family_ids() -> Dict[str, Tuple[str, str]]:
     return out
 
 
+def _detect_basis_pairs(fam_ids: Dict[str, Tuple[str, str]]) -> Dict[str, Tuple[str, str]]:
+    """Detects generic (x_family, z_family) pairs among size-scaling extra families (e.g. fam + fam_z)."""
+    pairs: Dict[str, Tuple[str, str]] = {}
+    for fam, info in _EXTRA_FAMILIES.items():
+        if not (info.get("has_aq") or info.get("has_iter") or info.get("has_ref")):
+            continue
+        fam_z = f"{fam}_z"
+        if fam_z in _EXTRA_FAMILIES:
+            info_z = _EXTRA_FAMILIES[fam_z]
+            if info_z.get("has_aq") or info_z.get("has_iter") or info_z.get("has_ref"):
+                pairs[fam] = (fam, fam_z)
+    return pairs
+
+
+def _build_basis_groups(
+    by_key: Dict[Tuple[str, str], Dict[str, Any]],
+    fam_ids: Dict[str, Tuple[str, str]],
+) -> Dict[str, Dict[str, Any]]:
+    """Builds generic basis_groups metadata for paired X/Z extra families."""
+    groups: Dict[str, Dict[str, Any]] = {}
+    for base_fam, (fam_x, fam_z) in _detect_basis_pairs(fam_ids).items():
+        _, base_short = fam_ids[base_fam]
+        bases_list: List[Dict[str, Any]] = []
+        for basis_code, fam_key in (("Z", fam_z), ("X", fam_x)):
+            info = _EXTRA_FAMILIES[fam_key]
+            stem_prefix, _ = fam_ids[fam_key]
+            tags = [t for t in info["tags"] if any((t, d) in by_key for d in DECODER_META)]
+            if not tags:
+                continue
+            tags_sorted = sorted(tags, key=lambda t: (CIRCUIT_META[t].get("iter") or 0, CIRCUIT_META[t].get("n") or 0, t))
+            dec_order_all = ["AQ", "H", "O+", "O", "M", "R", "G", "B", "L"]
+            present_decs = [d for d in dec_order_all if any((t, d) in by_key for t in tags_sorted)] or [
+                "AQ", "O+", "O", "M", "R", "G", "B", "L"
+            ]
+            has_ref = "H" in present_decs
+            tradeoff_tags = [
+                t for t in tags_sorted
+                if any(
+                    (t, d) in by_key and not by_key[(t, d)].get("timing_only") and by_key[(t, d)].get("time_per_round")
+                    for d in ("B", "G", "M", "O", "O+", "R", "T", "L")
+                )
+            ]
+            tradeoff_decs = [
+                d for d in ["B", "G", "M", "O", "O+", "R", "T", "L"]
+                if any((t, d) in by_key for t in tradeoff_tags)
+            ] or ["B", "G", "M", "O", "O+", "R", "T", "L"]
+            bases_list.append({
+                "basis": basis_code,
+                "label": f"{basis_code}-Basis",
+                "family": fam_key,
+                "preset": stem_prefix,
+                "tradeoff_preset": f"{stem_prefix}_tradeoff",
+                "codes": tags_sorted,
+                "decoders": present_decs,
+                "tradeoff_codes": tradeoff_tags or tags_sorted,
+                "tradeoff_decoders": tradeoff_decs,
+                "norm": "per_logical" if has_ref else "block",
+            })
+        if len(bases_list) >= 2:
+            groups[base_fam] = {
+                "group_id": base_fam,
+                "label": base_short,
+                "default_basis": "Z",
+                "bases": bases_list,
+            }
+    return groups
+
+
 def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dict[str, Any]:
     """Builds extra-family view descriptors dynamically from loaded JSON records (never in public mode)."""
     cfg: Dict[str, Any] = {}
@@ -904,11 +972,15 @@ def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dic
     size_scaling_by_family: Dict[str, Dict[str, Any]] = {}
     size_scaling_by_preset: Dict[str, Dict[str, Any]] = {}
     fam_ids = _extra_family_ids()
+    basis_pairs = _detect_basis_pairs(fam_ids)
+    x_paired_fams = {fx for fx, _ in basis_pairs.values()}
     for fam, info in _EXTRA_FAMILIES.items():
         tags = [t for t in info["tags"] if any((t, d) in by_key for d in DECODER_META)]
         if not tags:
             continue
         stem_prefix, fam_short = fam_ids[fam]
+        if fam in x_paired_fams and "(X-Basis)" not in fam_short and "(Z-Basis)" not in fam_short:
+            fam_short = f"{fam_short} (X-Basis)"
         if info.get("has_aq") or info.get("has_iter") or info.get("has_ref"):
             tags_sorted = sorted(tags, key=lambda t: (CIRCUIT_META[t].get("iter") or 0, CIRCUIT_META[t].get("n") or 0, t))
             det_counts = {
@@ -994,6 +1066,13 @@ def _internal_view_configs(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> Dic
                 }
                 view_aliases[f"{stem_prefix}_rsweep"] = "round_sweep"
             quick_groups.extend(fam_qgroups)
+    basis_groups = _build_basis_groups(by_key, fam_ids)
+    if basis_groups:
+        cfg["basis_groups"] = basis_groups
+        first_group = next(iter(basis_groups.values()))
+        def_fam = next((b["family"] for b in first_group["bases"] if b["basis"] == first_group["default_basis"]), None)
+        if def_fam and def_fam in size_scaling_by_family:
+            cfg["size_scaling"] = size_scaling_by_family[def_fam]
     if size_scaling_by_family:
         cfg["size_scaling_by_family"] = size_scaling_by_family
     if size_scaling_by_preset:
@@ -1009,9 +1088,77 @@ def _internal_presets(by_key: Dict[Tuple[str, str], Dict[str, Any]]) -> List[Dic
     """Builds extra-family explorer presets dynamically from loaded JSON records (never in public mode)."""
     presets: List[Dict[str, Any]] = []
     fam_ids = _extra_family_ids()
+    basis_groups = _build_basis_groups(by_key, fam_ids)
+    grouped_fams = {
+        b["family"]: bg
+        for bg in basis_groups.values()
+        for b in bg["bases"]
+    }
+    emitted_groups: set = set()
     for fam, info in _EXTRA_FAMILIES.items():
         tags = [t for t in info["tags"] if any((t, d) in by_key for d in DECODER_META)]
         if not tags:
+            continue
+        if fam in grouped_fams:
+            bg = grouped_fams[fam]
+            gid = bg["group_id"]
+            if gid in emitted_groups:
+                continue
+            emitted_groups.add(gid)
+            bases = bg["bases"]
+            def_b = next((b for b in bases if b["basis"] == bg["default_basis"]), bases[0])
+            base_short = bg["label"]
+            basis_fams = [b["family"] for b in bases]
+            scaling_aliases = {}
+            tradeoff_aliases = {}
+            for b in bases:
+                scaling_aliases[b["preset"]] = {
+                    "view": "size_scaling",
+                    "preset": b["preset"],
+                    "family": b["family"],
+                    "codes": b["codes"],
+                    "decoders": b["decoders"],
+                    "norm": b["norm"],
+                }
+                tradeoff_aliases[b["tradeoff_preset"]] = {
+                    "view": "tradeoff",
+                    "preset": b["tradeoff_preset"],
+                    "family": b["family"],
+                    "codes": b["tradeoff_codes"],
+                    "decoders": b["tradeoff_decoders"],
+                    "xScale": "log",
+                }
+            presets.append({
+                "id": def_b["preset"],
+                "label": f"{base_short} (X/Z)",
+                "note": f"{base_short} circuits (switch between Z-Basis and X-Basis via the Basis filter).",
+                "aliases": scaling_aliases,
+                "props": {
+                    "view": "size_scaling",
+                    "preset": def_b["preset"],
+                    "family": def_b["family"],
+                    "basisFamilies": basis_fams,
+                    "codes": def_b["codes"],
+                    "decoders": def_b["decoders"],
+                    "norm": def_b["norm"],
+                },
+            })
+            if any(b["tradeoff_codes"] for b in bases):
+                presets.append({
+                    "id": def_b["tradeoff_preset"],
+                    "label": f"{base_short} Tradeoff (X/Z)",
+                    "note": f"{base_short} speed-accuracy tradeoff across decoders (X/Z basis toggle).",
+                    "aliases": tradeoff_aliases,
+                    "props": {
+                        "view": "tradeoff",
+                        "preset": def_b["tradeoff_preset"],
+                        "family": def_b["family"],
+                        "basisFamilies": basis_fams,
+                        "codes": def_b["tradeoff_codes"],
+                        "decoders": def_b["tradeoff_decoders"],
+                        "xScale": "log",
+                    },
+                })
             continue
         stem_prefix, fam_short = fam_ids[fam]
         if info.get("has_aq") or info.get("has_iter") or info.get("has_ref"):
@@ -5447,7 +5594,7 @@ def generate_all(
                     if marker in html_txt and "internal_presets.js" not in html_txt:
                         html_txt = html_txt.replace(
                             marker,
-                            '<script src="internal_presets.js?v=20261202_0600"></script>\n  ' + marker,
+                            '<script src="internal_presets.js?v=20261202_1815"></script>\n  ' + marker,
                             1,
                         )
                     dst_asset.write_text(html_txt)
