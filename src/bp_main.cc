@@ -60,7 +60,7 @@ struct Args {
   int osd_w2_limit = 60;
   bool fast = false;
   bool use_batched_bp = true;
-  bool random_schedule = false;
+  bool random_schedule = true;
   double osd_truncation_factor = 1.2;
   bool profile = false;
   bool multipass = true;
@@ -354,7 +354,7 @@ int main(int argc, char* argv[]) {
         }
       });
   program.add_argument("--bp-random-order")
-      .help("Enable per-iteration randomized check permutation in BP (default: disabled)")
+      .help("Enable per-iteration randomized check permutation in BP (default: enabled)")
       .flag()
       .action([&args](const std::string&) { args.random_schedule = true; });
   program.add_argument("--no-bp-random-order")
@@ -362,9 +362,13 @@ int main(int argc, char* argv[]) {
       .flag()
       .action([&args](const std::string&) { args.random_schedule = false; });
   program.add_argument("--random-schedule")
-      .help("Use randomized check node permutation in serial BP to prevent trapping sets")
+      .help("Use randomized check node permutation in serial BP to prevent trapping sets (default: enabled)")
       .flag()
       .action([&args](const std::string&) { args.random_schedule = true; });
+  program.add_argument("--no-random-schedule")
+      .help("Disable randomized check node permutation in serial BP (alias for --no-bp-random-order)")
+      .flag()
+      .action([&args](const std::string&) { args.random_schedule = false; });
   program.add_argument("--num-passes")
       .help("Number of passes in Multi-Pass BP (default: 2)")
       .default_value(size_t(2))

@@ -118,7 +118,7 @@ struct Args {
   int osd_w2_limit = 60;
   bool fast = false;
   bool use_batched_bp = true;
-  bool random_schedule = false;
+  bool random_schedule = true;
   double osd_truncation_factor = 1.2;
   bool profile = false;
   bool multipass_soft_reweight = true;
@@ -754,7 +754,7 @@ int main(int argc, char* argv[]) {
         }
       });
   program.add_argument("--bp-random-order")
-      .help("Enable per-iteration randomized check permutation in BP (default: disabled)")
+      .help("Enable per-iteration randomized check permutation in BP (default: enabled)")
       .flag()
       .action([&args](const std::string&) { args.random_schedule = true; });
   program.add_argument("--no-bp-random-order")
@@ -762,9 +762,13 @@ int main(int argc, char* argv[]) {
       .flag()
       .action([&args](const std::string&) { args.random_schedule = false; });
   program.add_argument("--random-schedule")
-      .help("Use randomized check node permutation in serial BP to prevent trapping sets")
+      .help("Use randomized check node permutation in serial BP to prevent trapping sets (default: enabled)")
       .flag()
       .action([&args](const std::string&) { args.random_schedule = true; });
+  program.add_argument("--no-random-schedule")
+      .help("Disable randomized check node permutation in serial BP (alias for --no-bp-random-order)")
+      .flag()
+      .action([&args](const std::string&) { args.random_schedule = false; });
   program.add_argument("--bp-reweight")
       .help("Cross-pass LLR reweighting mode: soft (75/25 blend), hard (100%), or none (default: soft)")
       .action([&args](const std::string& val) {
@@ -912,7 +916,7 @@ int main(int argc, char* argv[]) {
       "--bp-simd-batch", "--no-bp-simd-batch", "--bp-compaction",
       "--no-bp-compaction", "--bp-merge-duplicates", "--no-bp-merge-duplicates",
       "--bp-serial", "--no-bp-serial", "--bp-schedule", "--bp-random-order",
-      "--no-bp-random-order", "--random-schedule", "--bp-reweight", "--bp-soft-reweight",
+      "--no-bp-random-order", "--random-schedule", "--no-random-schedule", "--bp-reweight", "--bp-soft-reweight",
       "--no-bp-soft-reweight", "--multipass-soft-reweight", "--disable-multipass-soft-reweight",
       "--osd-early-exit", "--no-osd-early-exit", "--disable-osd-early-exit",
       "--osd-col-truncation", "--no-osd-col-truncation", "--osd-partial-sort",

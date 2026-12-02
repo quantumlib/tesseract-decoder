@@ -37,7 +37,7 @@ inline double llr_int_to_double(LLR_INT discrete_llr) {
 
 constexpr size_t DEFAULT_MAX_ITER = 20;
 constexpr bool DEFAULT_STOP_AT_CONVERGENCE = true;
-constexpr bool DEFAULT_RANDOM_SCHEDULE = false;
+constexpr bool DEFAULT_RANDOM_SCHEDULE = true;
 constexpr uint64_t DEFAULT_RANDOM_SEED = 0;
 
 enum class BpMode {
