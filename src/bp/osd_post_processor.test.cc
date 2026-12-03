@@ -407,7 +407,9 @@ TEST(OsdPostProcessorTest, ClusterDecomposedLocalOsdSolvesMultiClusterLargeGraph
   posteriors[c_best] = llr_double_to_int(1.9);
 
   std::vector<uint64_t> dets = {0, 1, 400, 401, 800, 801};
-  OsdPostProcessor osd(graph, 10, 2, /*osd_truncation_factor=*/1.2f);
+  OsdPostProcessor osd(graph, 10, 2, /*osd_truncation_factor=*/1.2f,
+                       /*osd_early_exit=*/true, /*osd_col_truncation=*/true,
+                       /*osd_partial_sort=*/true, /*osd_cluster_decompose=*/true);
   std::vector<size_t> errs;
   auto obs = osd.process(BPResult{false, 20}, posteriors, dets, hyperedge_observables, &errs);
 
@@ -441,7 +443,9 @@ TEST(OsdPostProcessorTest, ClusterDecomposedLocalOsdExpandsMultiHopChain) {
 
   std::vector<std::vector<int>> hyperedge_observables = {{0}, {}, {}, {}};
   std::vector<LLR_INT> posteriors(num_vars, llr_double_to_int(1.0));
-  OsdPostProcessor osd(graph, 10, 2, /*osd_truncation_factor=*/1.2f);
+  OsdPostProcessor osd(graph, 10, 2, /*osd_truncation_factor=*/1.2f,
+                       /*osd_early_exit=*/true, /*osd_col_truncation=*/true,
+                       /*osd_partial_sort=*/true, /*osd_cluster_decompose=*/true);
   std::vector<size_t> errs;
   auto obs = osd.process(BPResult{false, 20}, posteriors, {0, 4}, hyperedge_observables, &errs);
   ASSERT_EQ(obs.size(), 1u);

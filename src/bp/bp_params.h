@@ -83,6 +83,8 @@ struct BPParams {
   // OSD Algorithmic ablation flags:
   bool osd_min_syndrome_snapshot = true;
   bool osd_relay_legs = true;
+  bool osd_cluster_decompose = false;
+  bool osd_cycle_recombine = false;
 
   static BPParams Osd(size_t max_iter = DEFAULT_MAX_ITER, int osd_order = 24, int osd_weight = 2) {
     BPParams p;

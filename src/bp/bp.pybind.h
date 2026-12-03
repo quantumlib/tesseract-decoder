@@ -36,7 +36,9 @@ void add_bp_module(py::module& root) {
       .def_readwrite("osd_early_exit", &BPParams::osd_early_exit)
       .def_readwrite("osd_order", &BPParams::osd_order)
       .def_readwrite("osd_weight", &BPParams::osd_weight)
-      .def_readwrite("use_soft_reweighting", &BPParams::use_soft_reweighting);
+      .def_readwrite("use_soft_reweighting", &BPParams::use_soft_reweighting)
+      .def_readwrite("osd_cluster_decompose", &BPParams::osd_cluster_decompose)
+      .def_readwrite("osd_cycle_recombine", &BPParams::osd_cycle_recombine);
 
   py::class_<OsdPostProcessor, std::shared_ptr<OsdPostProcessor>>(m, "OsdPostProcessor")
       .def(py::init<const TannerGraph&, size_t, size_t>(), py::arg("graph"),

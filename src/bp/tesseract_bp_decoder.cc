@@ -251,7 +251,8 @@ std::shared_ptr<OsdPostProcessor> TesseractBpDecoder::create_osd_post_processor(
     size_t osd_order, size_t osd_weight) const {
   return std::make_shared<OsdPostProcessor>(graph_, osd_order, osd_weight,
                                             params_.osd_truncation_factor, params_.osd_early_exit,
-                                            params_.osd_col_truncation, params_.osd_partial_sort);
+                                            params_.osd_col_truncation, params_.osd_partial_sort,
+                                            params_.osd_cluster_decompose);
 }
 
 std::shared_ptr<OsdPostProcessor> TesseractBpDecoder::create_post_processor() const {
@@ -1184,6 +1185,16 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
       if (cand_errs == best_errs) {
         seed_agreed = true;
         best_corr_size = std::min(best_corr_size, cand_corr_size);
+        return;
+      }
+      if (!params_.osd_cycle_recombine) {
+        if (w + 1e-5 < best_w) {
+          best_w = w;
+          best_obs = std::move(cand_obs);
+          best_errs = std::move(cand_errs);
+          best_corr_size = cand_corr_size;
+          seed_agreed = false;
+        }
         return;
       }
       bool comp_obs_dis = false;

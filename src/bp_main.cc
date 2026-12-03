@@ -88,6 +88,9 @@ struct Args {
   bool osd_partial_sort = true;
   bool osd_min_syndrome_snapshot = true;
   bool osd_relay_legs = true;
+  bool osd_cluster_decompose = false;
+  bool osd_cycle_recombine = false;
+  bool bposd_plus_large_mono = false;
 
   std::string stats_out_fname;
   std::string sinter_csv_out;
@@ -164,6 +167,8 @@ struct Args {
     params.osd_partial_sort = osd_partial_sort;
     params.osd_min_syndrome_snapshot = osd_min_syndrome_snapshot;
     params.osd_relay_legs = osd_relay_legs;
+    params.osd_cluster_decompose = osd_cluster_decompose;
+    params.osd_cycle_recombine = osd_cycle_recombine;
 
     if (sample_num_shots > 0) {
       std::mt19937_64 rng(sample_seed);
@@ -654,6 +659,30 @@ int main(int argc, char* argv[]) {
       .help("Disable damped BP relay legs (R1, R2)")
       .flag()
       .action([&args](const std::string&) { args.osd_relay_legs = false; });
+  program.add_argument("--osd-cluster-decompose")
+      .help("Enable cluster-decomposed local residual OSD for large DEMs (>1024 checks, default: disabled)")
+      .flag()
+      .action([&args](const std::string&) { args.osd_cluster_decompose = true; });
+  program.add_argument("--no-osd-cluster-decompose")
+      .help("Disable cluster-decomposed local residual OSD")
+      .flag()
+      .action([&args](const std::string&) { args.osd_cluster_decompose = false; });
+  program.add_argument("--osd-cycle-recombine")
+      .help("Enable exact cycle-component recombination across OSD candidates (default: disabled)")
+      .flag()
+      .action([&args](const std::string&) { args.osd_cycle_recombine = true; });
+  program.add_argument("--no-osd-cycle-recombine")
+      .help("Disable cycle-component recombination across OSD candidates")
+      .flag()
+      .action([&args](const std::string&) { args.osd_cycle_recombine = false; });
+  program.add_argument("--bposd-plus-large-mono")
+      .help("Enable BPOSDPlus Stage-2/3 coupled monolithic cluster OSD on >4 MiB DEMs (default: disabled)")
+      .flag()
+      .action([&args](const std::string&) { args.bposd_plus_large_mono = true; });
+  program.add_argument("--no-bposd-plus-large-mono")
+      .help("Disable BPOSDPlus Stage-2/3 coupled monolithic cluster OSD on >4 MiB DEMs")
+      .flag()
+      .action([&args](const std::string&) { args.bposd_plus_large_mono = false; });
   program.add_argument("--bp-mode")
       .help("BP execution mode: full or wavefront (default: full)")
       .default_value(std::string("full"))
@@ -768,7 +797,8 @@ int main(int argc, char* argv[]) {
   // Large DEMs with cluster-decomposed local OSD enabled avoid dense M x M RREF,
   // so Stage 2/3 can run coupled monolithic BP-OSD with exact cycle recombination.
   const bool use_large_cluster_mono =
-      !allow_mono && params.osd_early_exit && params.osd_col_truncation && raw_num_dets > 1024;
+      args.bposd_plus_large_mono && !allow_mono && params.osd_early_exit &&
+      params.osd_col_truncation && raw_num_dets > 1024;
   const bool collect_shot_states = deferred_bposd_plus && use_large_cluster_mono;
 
   BpDecodeProfile dagg;
@@ -1059,6 +1089,8 @@ int main(int argc, char* argv[]) {
         s2_params.osd_order = std::max(params.osd_order, 24);
         s2_params.osd_weight = std::max(params.osd_weight, 2);
         s2_params.osd_relay_legs = false;
+        s2_params.osd_cluster_decompose = true;
+        s2_params.osd_cycle_recombine = true;
 
         // Build worker 0 once to measure exact sparse graph memory and cap worker count
         // within a bounded RAM budget (cluster-decomposed OSD needs no M x M RREF matrix).
@@ -1736,6 +1768,9 @@ int main(int argc, char* argv[]) {
           {"osd_partial_sort", args.osd_partial_sort},
           {"osd_min_syndrome_snapshot", args.osd_min_syndrome_snapshot},
           {"osd_relay_legs", args.osd_relay_legs},
+          {"osd_cluster_decompose", args.osd_cluster_decompose},
+          {"osd_cycle_recombine", args.osd_cycle_recombine},
+          {"bposd_plus_large_mono", args.bposd_plus_large_mono},
           {"osd_order", args.osd_order},
           {"osd_weight", args.osd_weight}}},
         {"decoder", decoder_name},

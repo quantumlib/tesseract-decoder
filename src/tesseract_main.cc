@@ -138,6 +138,8 @@ struct Args {
   bool osd_partial_sort = true;
   bool osd_min_syndrome_snapshot = true;
   bool osd_relay_legs = true;
+  bool osd_cluster_decompose = false;
+  bool osd_cycle_recombine = false;
 
   bool has_observables() {
     return append_observables || !obs_in_fname.empty() || (sample_num_shots > 0);
@@ -862,6 +864,22 @@ int main(int argc, char* argv[]) {
       .help("Disable damped BP relay legs (R1, R2)")
       .flag()
       .action([&args](const std::string&) { args.osd_relay_legs = false; });
+  program.add_argument("--osd-cluster-decompose")
+      .help("Enable cluster-decomposed local residual OSD for large DEMs (>1024 checks, default: disabled)")
+      .flag()
+      .action([&args](const std::string&) { args.osd_cluster_decompose = true; });
+  program.add_argument("--no-osd-cluster-decompose")
+      .help("Disable cluster-decomposed local residual OSD")
+      .flag()
+      .action([&args](const std::string&) { args.osd_cluster_decompose = false; });
+  program.add_argument("--osd-cycle-recombine")
+      .help("Enable exact cycle-component recombination across OSD candidates (default: disabled)")
+      .flag()
+      .action([&args](const std::string&) { args.osd_cycle_recombine = true; });
+  program.add_argument("--no-osd-cycle-recombine")
+      .help("Disable cycle-component recombination across OSD candidates")
+      .flag()
+      .action([&args](const std::string&) { args.osd_cycle_recombine = false; });
   program.add_argument("--bp-mode")
       .help("BP execution mode: full or wavefront (default: full)")
       .default_value(std::string("full"))
@@ -1004,6 +1022,8 @@ int main(int argc, char* argv[]) {
     params.osd_partial_sort = args.osd_partial_sort;
     params.osd_min_syndrome_snapshot = args.osd_min_syndrome_snapshot;
     params.osd_relay_legs = args.osd_relay_legs;
+    params.osd_cluster_decompose = args.osd_cluster_decompose;
+    params.osd_cycle_recombine = args.osd_cycle_recombine;
 
     std::vector<std::unique_ptr<TesseractBpDecoder>> bp_decoders(args.num_threads);
     std::vector<std::unique_ptr<MultiPassBpDecoder>> mp_decoders(args.num_threads);
@@ -1664,6 +1684,8 @@ int main(int argc, char* argv[]) {
             {"osd_partial_sort", args.osd_partial_sort},
             {"osd_min_syndrome_snapshot", args.osd_min_syndrome_snapshot},
             {"osd_relay_legs", args.osd_relay_legs},
+            {"osd_cluster_decompose", args.osd_cluster_decompose},
+            {"osd_cycle_recombine", args.osd_cycle_recombine},
             {"osd_order", args.osd_order},
             {"osd_weight", args.osd_weight}}},
           {"total_time_seconds", cpu_time},

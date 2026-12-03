@@ -33,14 +33,15 @@ inline bool is_residual_syndrome_satisfied(const stim::simd_bits<64>& S_res,
 OsdPostProcessor::OsdPostProcessor(const TannerGraph& graph, size_t osd_order,
                                    size_t osd_weight, float osd_truncation_factor,
                                    bool osd_early_exit, bool osd_col_truncation,
-                                   bool osd_partial_sort)
+                                   bool osd_partial_sort, bool osd_cluster_decompose)
     : graph_(graph),
       osd_order_(osd_order),
       osd_weight_(osd_weight),
       osd_truncation_factor_(osd_truncation_factor),
       osd_early_exit_(osd_early_exit),
       osd_col_truncation_(osd_col_truncation),
-      osd_partial_sort_(osd_partial_sort) {
+      osd_partial_sort_(osd_partial_sort),
+      osd_cluster_decompose_(osd_cluster_decompose) {
   const size_t num_errors = graph_.num_vars;
   const size_t num_detectors = graph_.num_checks;
   base_var_cost_.assign(num_errors, 1.0);
@@ -181,7 +182,7 @@ std::vector<uint8_t> OsdPostProcessor::process(
   // converged regions neither slow down Gauss-Jordan RREF nor starve hard clusters of OSD-CS
   // free columns.
   size_t local_corr_total = 0;
-  if (osd_early_exit_ && osd_col_truncation_ && num_detectors > 1024) {
+  if (osd_cluster_decompose_ && osd_early_exit_ && osd_col_truncation_ && num_detectors > 1024) {
     const size_t max_local_dets = std::max<size_t>(256, num_detectors / 2);
     std::vector<size_t> remaining_unsat = unsat_dets;
 
