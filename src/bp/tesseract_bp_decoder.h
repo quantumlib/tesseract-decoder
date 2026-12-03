@@ -77,7 +77,9 @@ class TesseractBpDecoder {
       const std::vector<std::vector<std::pair<size_t, LLR_INT>>>* sparse_custom_priors_per_shot =
           nullptr,
       std::vector<uint8_t>* low_confidence_shots = nullptr,
-      std::vector<std::vector<uint32_t>>* ambiguous_dets_batch = nullptr);
+      std::vector<std::vector<uint32_t>>* ambiguous_dets_batch = nullptr,
+      std::vector<std::vector<std::pair<size_t, double>>>* soft_posteriors_batch = nullptr,
+      const std::vector<size_t>* soft_posterior_vars = nullptr);
 
   double cost_from_errors(const std::vector<size_t>& predicted_errors) const;
   std::vector<uint8_t> observables_from_errors(const std::vector<size_t>& predicted_errors) const;

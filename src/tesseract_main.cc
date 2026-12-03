@@ -132,7 +132,7 @@ struct Args {
   bool bp_compaction = false;
   bool bp_merge_duplicates = true;
   bool bp_serial_schedule = true;
-  BpReweightMode bp_reweight_mode = BpReweightMode::kSoft;
+  BpReweightMode bp_reweight_mode = BpReweightMode::kSoftLlr;
   bool osd_early_exit = true;
   bool osd_col_truncation = true;
   bool osd_partial_sort = true;
@@ -770,10 +770,18 @@ int main(int argc, char* argv[]) {
       .flag()
       .action([&args](const std::string&) { args.random_schedule = false; });
   program.add_argument("--bp-reweight")
-      .help("Cross-pass LLR reweighting mode: soft (75/25 blend), hard (100%), or none (default: soft)")
+      .help(
+          "Cross-pass LLR reweighting mode: soft_llr (hybrid OSD+BP LLR, default), "
+          "soft_llr_pure (pure BP LLR, no OSD), soft (75/25 blend), hard (100%), or none")
       .action([&args](const std::string& val) {
         if (val == "soft") {
           args.bp_reweight_mode = BpReweightMode::kSoft;
+          args.multipass_soft_reweight = true;
+        } else if (val == "soft_llr") {
+          args.bp_reweight_mode = BpReweightMode::kSoftLlr;
+          args.multipass_soft_reweight = true;
+        } else if (val == "soft_llr_pure") {
+          args.bp_reweight_mode = BpReweightMode::kSoftLlrPure;
           args.multipass_soft_reweight = true;
         } else if (val == "hard") {
           args.bp_reweight_mode = BpReweightMode::kHard;
@@ -782,7 +790,8 @@ int main(int argc, char* argv[]) {
           args.bp_reweight_mode = BpReweightMode::kNone;
           args.multipass_soft_reweight = false;
         } else {
-          throw std::invalid_argument("--bp-reweight must be 'soft', 'hard', or 'none'");
+          throw std::invalid_argument(
+              "--bp-reweight must be 'soft_llr', 'soft_llr_pure', 'soft', 'hard', or 'none'");
         }
       });
   program.add_argument("--bp-soft-reweight")
@@ -977,7 +986,10 @@ int main(int argc, char* argv[]) {
     params.osd_truncation_factor = static_cast<float>(args.osd_truncation_factor);
     params.osd_order = args.osd_order;
     params.osd_weight = args.osd_weight;
-    params.use_soft_reweighting = (args.bp_reweight_mode == BpReweightMode::kSoft);
+    params.use_soft_reweighting =
+        (args.bp_reweight_mode == BpReweightMode::kSoft ||
+         args.bp_reweight_mode == BpReweightMode::kSoftLlr ||
+         args.bp_reweight_mode == BpReweightMode::kSoftLlrPure);
     params.bp_mode = (args.bp_mode_str == "wavefront" && !args.random_schedule)
                          ? BpMode::kWavefront
                          : BpMode::kFull;
@@ -1598,9 +1610,11 @@ int main(int argc, char* argv[]) {
           (dagg.num_shots >= dagg.num_converged) ? (dagg.num_shots - dagg.num_converged) : 0;
     }
 
-    std::string reweight_str = "soft";
-    if (args.bp_reweight_mode == BpReweightMode::kHard) reweight_str = "hard";
+    std::string reweight_str = "soft_llr";
+    if (args.bp_reweight_mode == BpReweightMode::kSoft) reweight_str = "soft";
+    else if (args.bp_reweight_mode == BpReweightMode::kHard) reweight_str = "hard";
     else if (args.bp_reweight_mode == BpReweightMode::kNone) reweight_str = "none";
+    else if (args.bp_reweight_mode == BpReweightMode::kSoftLlrPure) reweight_str = "soft_llr_pure";
 
     if (!args.stats_out_fname.empty()) {
       nlohmann::json stats_json = {

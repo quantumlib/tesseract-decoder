@@ -407,4 +407,31 @@ TEST(BpSerialMinSumTest, TracksPerVariableMinPosteriorsOnUnconvergedShot) {
   }
 }
 
+TEST(BpSerialMinSumTest, HybridSoftLlrReweightingBreaksPass0Symmetry) {
+  // Component 0 (D0) has two nearly-symmetric candidate correlated errors:
+  // e_tie1 (p=0.050, D0 ^ D1 L0) and e_tie2 (p=0.049, D0 ^ D2).
+  // In Pass 0 (D0 only), e_tie1 wins slightly, leaving e_tie2 near q ~ 0.49.
+  // In Pass 1 (D1, D2), syndrome {D0, D2} requires e_tie2 on D2.
+  // Verify kSoftLlr and kSoftLlrPure both solve {D0, D2} cleanly across OSD and pure BP.
+  stim::DetectorErrorModel dem(R"DEM(
+    error(0.050) D0 ^ D1 L0
+    error(0.049) D0 ^ D2
+    detector D0
+    detector D1
+    detector D2
+    logical_observable L0
+  )DEM");
+
+  for (BpReweightMode mode : {BpReweightMode::kSoftLlr, BpReweightMode::kSoftLlrPure}) {
+    BPParams params;
+    params.max_iter = 20;
+    params.normalization_factor = 0.875f;
+    params.bp_reweight_mode = mode;
+
+    MultiPassBpDecoder decoder(dem, params, /*num_passes=*/2, /*detector_components=*/{0, 1, 1});
+    EXPECT_EQ(decoder.decode({0, 1}), (std::vector<uint8_t>{1}));
+    EXPECT_EQ(decoder.decode({0, 2}), (std::vector<uint8_t>{0}));
+  }
+}
+
 }  // namespace bp

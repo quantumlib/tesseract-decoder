@@ -78,7 +78,7 @@ class MultiPassBpDecoder {
 
   size_t num_passes_;
   bool soft_reweight_ = true;
-  BpReweightMode reweight_mode_ = BpReweightMode::kSoft;
+  BpReweightMode reweight_mode_ = BpReweightMode::kSoftLlr;
   size_t stage1_bp_converged_shots_ = 0;
   size_t primary_bp_converged_shots_ = 0;
   size_t stage1_osd_shots_ = 0;
@@ -93,6 +93,7 @@ class MultiPassBpDecoder {
     std::unique_ptr<TesseractBpDecoder> decoder;
     std::shared_ptr<OsdPostProcessor> post_processor;
     std::unordered_map<size_t, std::vector<LocalReweightRule>> reweight_rules;
+    std::vector<size_t> reweight_source_vars;
   };
 
   std::array<ComponentDecoder, 2> component_decoders_;

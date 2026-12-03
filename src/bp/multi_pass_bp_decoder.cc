@@ -190,7 +190,10 @@ MultiPassBpDecoder::MultiPassBpDecoder(const stim::DetectorErrorModel& dem,
       soft_reweight_(config.soft_reweight && config.params.use_soft_reweighting),
       reweight_mode_(config.params.bp_reweight_mode) {
   if (num_passes_ < 1) throw std::invalid_argument("num_passes must be at least 1.");
-  if (!soft_reweight_ && reweight_mode_ == BpReweightMode::kSoft) {
+  if (!soft_reweight_ &&
+      (reweight_mode_ == BpReweightMode::kSoft ||
+       reweight_mode_ == BpReweightMode::kSoftLlr ||
+       reweight_mode_ == BpReweightMode::kSoftLlrPure)) {
     reweight_mode_ = BpReweightMode::kHard;
   }
   initialize(dem, config.detector_components, config.params);
@@ -203,7 +206,10 @@ MultiPassBpDecoder::MultiPassBpDecoder(const stim::DetectorErrorModel& dem,
       soft_reweight_(params.use_soft_reweighting),
       reweight_mode_(params.bp_reweight_mode) {
   if (num_passes_ < 1) throw std::invalid_argument("num_passes must be at least 1.");
-  if (!soft_reweight_ && reweight_mode_ == BpReweightMode::kSoft) {
+  if (!soft_reweight_ &&
+      (reweight_mode_ == BpReweightMode::kSoft ||
+       reweight_mode_ == BpReweightMode::kSoftLlr ||
+       reweight_mode_ == BpReweightMode::kSoftLlrPure)) {
     reweight_mode_ = BpReweightMode::kHard;
   }
   initialize(dem, detector_components, params);
@@ -360,6 +366,15 @@ void MultiPassBpDecoder::initialize(const stim::DetectorErrorModel& dem,
       }
     }
   }
+  for (size_t c = 0; c < 2; ++c) {
+    auto& src_vars = component_decoders_[c].reweight_source_vars;
+    src_vars.clear();
+    src_vars.reserve(component_decoders_[c].reweight_rules.size());
+    for (const auto& [var_idx, rules] : component_decoders_[c].reweight_rules) {
+      if (!rules.empty()) src_vars.push_back(var_idx);
+    }
+    std::sort(src_vars.begin(), src_vars.end());
+  }
   build_causal_schedule();
 }
 
@@ -452,6 +467,14 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
   std::array<std::vector<std::vector<size_t>>, 2> comp_predicted_errors;
   comp_predicted_errors[0].resize(num_shots);
   comp_predicted_errors[1].resize(num_shots);
+  const bool need_soft_posteriors =
+      (reweight_mode_ == BpReweightMode::kSoftLlr ||
+       reweight_mode_ == BpReweightMode::kSoftLlrPure);
+  std::array<std::vector<std::vector<std::pair<size_t, double>>>, 2> comp_soft_posteriors;
+  if (need_soft_posteriors) {
+    comp_soft_posteriors[0].resize(num_shots);
+    comp_soft_posteriors[1].resize(num_shots);
+  }
   std::array<std::vector<std::vector<uint8_t>>, 2> comp_results;
 
   std::array<std::vector<uint8_t>, 2> comp_lc_saved;
@@ -470,7 +493,10 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
           &comp_predicted_errors[comp],
           (pass == 0) ? nullptr : &sparse_custom_priors_per_shot[comp],
           &comp_low_conf,
-          (shot_states_batch != nullptr) ? &comp_amb_dets : nullptr);
+          (shot_states_batch != nullptr) ? &comp_amb_dets : nullptr,
+          (!is_final_pass && need_soft_posteriors) ? &comp_soft_posteriors[comp] : nullptr,
+          (!is_final_pass && need_soft_posteriors) ? &component_decoders_[comp].reweight_source_vars
+                                                   : nullptr);
       if (!comp_low_conf.empty()) {
         comp_lc_saved[comp] = comp_low_conf;
       }
@@ -490,27 +516,59 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
         const auto& reweight_map = component_decoders_[source_comp].reweight_rules;
         if (reweight_map.empty()) continue;
         for (size_t s = 0; s < num_shots; ++s) {
-          for (size_t v_src : comp_predicted_errors[source_comp][s]) {
-            auto it = reweight_map.find(v_src);
-            if (it == reweight_map.end()) continue;
-            for (const auto& rule : it->second) {
-              const size_t t_comp = rule.target_comp_idx;
-              const size_t t_var = rule.target_var_idx;
-              auto& shot_sp = sparse_custom_priors_per_shot[t_comp][s];
-              LLR_INT* cur_p_ptr = nullptr;
-              for (auto& kv : shot_sp) {
-                if (kv.first == t_var) {
-                  cur_p_ptr = &kv.second;
-                  break;
-                }
+          auto apply_target_rule = [&](const LocalReweightRule& rule, double q_soft,
+                                       bool use_ksoft_binary) {
+            const size_t t_comp = rule.target_comp_idx;
+            const size_t t_var = rule.target_var_idx;
+            auto& shot_sp = sparse_custom_priors_per_shot[t_comp][s];
+            LLR_INT* cur_p_ptr = nullptr;
+            for (auto& kv : shot_sp) {
+              if (kv.first == t_var) {
+                cur_p_ptr = &kv.second;
+                break;
               }
-              if (cur_p_ptr == nullptr) {
-                const LLR_INT base_p =
-                    component_decoders_[t_comp].decoder->graph().priors[t_var];
-                shot_sp.push_back({t_var, base_p});
-                cur_p_ptr = &shot_sp.back().second;
-              }
+            }
+            const LLR_INT base_p = component_decoders_[t_comp].decoder->graph().priors[t_var];
+            if (cur_p_ptr == nullptr) {
+              shot_sp.push_back({t_var, base_p});
+              cur_p_ptr = &shot_sp.back().second;
+            }
+            if (use_ksoft_binary) {
+              *cur_p_ptr = apply_reweight_llr(*cur_p_ptr, rule.reweight_llr, BpReweightMode::kSoft);
+            } else if (reweight_mode_ == BpReweightMode::kSoftLlr ||
+                       reweight_mode_ == BpReweightMode::kSoftLlrPure) {
+              const double p_base = 1.0 / (1.0 + std::exp(llr_int_to_double(base_p)));
+              const double p_cond = 1.0 / (1.0 + std::exp(llr_int_to_double(rule.reweight_llr)));
+              const double p_mix = std::min(0.499, p_base + q_soft * (p_cond - p_base));
+              const LLR_INT rew_llr = prob_double_to_llr_int(p_mix);
+              *cur_p_ptr = std::min(*cur_p_ptr, rew_llr);
+            } else {
               *cur_p_ptr = apply_reweight_llr(*cur_p_ptr, rule.reweight_llr, reweight_mode_);
+            }
+          };
+
+          if (reweight_mode_ != BpReweightMode::kSoftLlrPure) {
+            const bool ksoft_bin = (reweight_mode_ == BpReweightMode::kSoftLlr);
+            for (size_t v_src : comp_predicted_errors[source_comp][s]) {
+              auto it = reweight_map.find(v_src);
+              if (it == reweight_map.end()) continue;
+              for (const auto& rule : it->second) {
+                apply_target_rule(rule, 1.0, ksoft_bin);
+              }
+            }
+          }
+          if (need_soft_posteriors) {
+            const auto& pred_vec = comp_predicted_errors[source_comp][s];
+            for (const auto& [v_src, q_v] : comp_soft_posteriors[source_comp][s]) {
+              if (reweight_mode_ == BpReweightMode::kSoftLlr &&
+                  std::find(pred_vec.begin(), pred_vec.end(), v_src) != pred_vec.end()) {
+                continue;
+              }
+              auto it = reweight_map.find(v_src);
+              if (it == reweight_map.end()) continue;
+              for (const auto& rule : it->second) {
+                apply_target_rule(rule, q_v, false);
+              }
             }
           }
         }
@@ -566,7 +624,10 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
             if (rule.target_comp_idx != dst_c) continue;
             auto [mit, ins] =
                 cond_llr.try_emplace(rule.target_var_idx, dst_priors[rule.target_var_idx]);
-            mit->second = apply_reweight_llr(mit->second, rule.reweight_llr, reweight_mode_);
+            const BpReweightMode cost_mode =
+                (reweight_mode_ == BpReweightMode::kHard) ? BpReweightMode::kHard
+                                                          : BpReweightMode::kSoft;
+            mit->second = apply_reweight_llr(mit->second, rule.reweight_llr, cost_mode);
           }
         }
         for (size_t v_dst : comp_predicted_errors[dst_c][s]) {

@@ -49,6 +49,8 @@ enum class BpReweightMode {
   kSoft = 0,
   kHard = 1,
   kNone = 2,
+  kSoftLlr = 3,
+  kSoftLlrPure = 4,
 };
 
 struct BPParams {
@@ -72,7 +74,7 @@ struct BPParams {
 
   // BP Algorithmic ablation flags:
   bool bp_serial_schedule = true;
-  BpReweightMode bp_reweight_mode = BpReweightMode::kSoft;
+  BpReweightMode bp_reweight_mode = BpReweightMode::kSoftLlr;
 
   // OSD Computational ablation flags:
   bool osd_col_truncation = true;

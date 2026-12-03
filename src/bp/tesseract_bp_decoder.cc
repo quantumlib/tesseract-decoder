@@ -502,7 +502,9 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
     std::vector<std::vector<size_t>>* predicted_errors_batch,
     const std::vector<std::vector<std::pair<size_t, LLR_INT>>>* sparse_custom_priors_per_shot,
     std::vector<uint8_t>* low_confidence_shots,
-    std::vector<std::vector<uint32_t>>* ambiguous_dets_batch) {
+    std::vector<std::vector<uint32_t>>* ambiguous_dets_batch,
+    std::vector<std::vector<std::pair<size_t, double>>>* soft_posteriors_batch,
+    const std::vector<size_t>* soft_posterior_vars) {
   size_t num_shots = detection_events_batch.size();
   std::vector<std::vector<uint8_t>> results(num_shots);
   if (predicted_errors_batch != nullptr) {
@@ -514,6 +516,11 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
   if (ambiguous_dets_batch != nullptr) {
     ambiguous_dets_batch->assign(num_shots, {});
   }
+  if (soft_posteriors_batch != nullptr) {
+    soft_posteriors_batch->assign(num_shots, {});
+  }
+  const LLR_INT soft_hint_thresh =
+      (soft_posteriors_batch != nullptr) ? prob_double_to_llr_int(0.02) : 0;
   last_shot_iters_.assign(num_shots, 0);
   last_shot_min_abs_llr_.assign(num_shots, 32767);
   if (num_shots == 0) return results;
@@ -735,6 +742,29 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
   };
   std::vector<UnconvergedShotState> still_unconv;
 
+  auto extract_soft_hints = [&](size_t real_shot_idx, const std::vector<LLR_INT>& post_vec) {
+    if (soft_posteriors_batch == nullptr) return;
+    auto& out = (*soft_posteriors_batch)[real_shot_idx];
+    out.clear();
+    auto maybe_push = [&](size_t v) {
+      if (v < num_vars && post_vec[v] <= soft_hint_thresh) {
+        const double q = 1.0 / (1.0 + std::exp(llr_int_to_double(post_vec[v])));
+        if (q >= 0.02) {
+          out.emplace_back(v, q);
+        }
+      }
+    };
+    if (soft_posterior_vars != nullptr) {
+      for (size_t v : *soft_posterior_vars) {
+        maybe_push(v);
+      }
+    } else {
+      for (size_t v = 0; v < num_vars; ++v) {
+        maybe_push(v);
+      }
+    }
+  };
+
   auto finalize_shot = [&](size_t real_shot_idx, const BPResult& bp_res,
                            const std::vector<LLR_INT>& flat_post, size_t lane_b,
                            int iter_offset = 0) {
@@ -745,6 +775,7 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
       shot_posteriors[v] = val;
       min_m = std::min(min_m, std::abs(static_cast<int>(val)));
     }
+    extract_soft_hints(real_shot_idx, shot_posteriors);
     const int eff_offset = bp_res.converged ? iter_offset : 200;
     last_shot_iters_[real_shot_idx] = eff_offset + static_cast<int>(bp_res.num_iters);
     last_shot_min_abs_llr_[real_shot_idx] = min_m;
@@ -1232,6 +1263,7 @@ std::vector<std::vector<uint8_t>> TesseractBpDecoder::decode_batch(
       (*low_confidence_shots)[real_shot_idx] = low_confidence ? 1 : 2;
     }
 
+    extract_soft_hints(real_shot_idx, primary_seed);
     results[real_shot_idx] = std::move(best_obs);
     if (predicted_errors_batch != nullptr) {
       (*predicted_errors_batch)[real_shot_idx] = std::move(best_errs);
