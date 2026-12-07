@@ -7,6 +7,9 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
+#include <optional>
+
 #include "bp/multi_pass_bp_decoder.h"
 #include "bp/osd_post_processor.h"
 #include "bp/tesseract_bp_decoder.h"
@@ -80,18 +83,23 @@ struct TesseractBpSinterCompiledDecoder {
   }
 };
 
+// Sinter decoder factory. A default-constructed instance runs Multi-Pass BP-OSD with the unified
+// BPParams defaults. osd_order / osd_weight left unset fall back to params.osd_order /
+// params.osd_weight. OSD is disabled when use_osd is false or the effective osd_order is negative.
 struct TesseractBpSinterDecoder {
   BPParams params;
-  size_t osd_order = 0;
-  size_t osd_weight = 0;
-  bool use_osd = false;
+  std::optional<int> osd_order;
+  std::optional<int> osd_weight;
+  bool use_osd = true;
   bool use_batched_bp = true;
-  bool use_multipass = false;
-  size_t num_passes = 2;
+  bool use_multipass = DEFAULT_MULTIPASS;
+  size_t num_passes = DEFAULT_NUM_PASSES;
 
   TesseractBpSinterDecoder() = default;
-  TesseractBpSinterDecoder(const BPParams& p, size_t order = 0, size_t weight = 0, bool osd = false,
-                           bool batched = true, bool multipass = false, size_t passes = 2)
+  TesseractBpSinterDecoder(const BPParams& p, std::optional<int> order = std::nullopt,
+                           std::optional<int> weight = std::nullopt, bool osd = true,
+                           bool batched = true, bool multipass = DEFAULT_MULTIPASS,
+                           size_t passes = DEFAULT_NUM_PASSES)
       : params(p),
         osd_order(order),
         osd_weight(weight),
@@ -101,29 +109,43 @@ struct TesseractBpSinterDecoder {
         num_passes(passes) {}
 
   static TesseractBpSinterDecoder BpOsd(size_t max_iter = DEFAULT_MAX_ITER) {
-    return TesseractBpSinterDecoder(BPParams::Osd(max_iter), 24, 2, true, true, false, 2);
+    return TesseractBpSinterDecoder(BPParams::Osd(max_iter), std::nullopt, std::nullopt, true, true,
+                                    false, DEFAULT_NUM_PASSES);
   }
   static TesseractBpSinterDecoder BpOsdFast(size_t max_iter = 10) {
-    return TesseractBpSinterDecoder(BPParams::Fast(max_iter), 10, 0, true, true, false, 2);
+    return TesseractBpSinterDecoder(BPParams::Fast(max_iter), std::nullopt, std::nullopt, true,
+                                    true, false, DEFAULT_NUM_PASSES);
   }
   static TesseractBpSinterDecoder MultiPassBpOsd(size_t max_iter = DEFAULT_MAX_ITER) {
-    return TesseractBpSinterDecoder(BPParams::Osd(max_iter), 24, 2, true, true, true, 2);
+    return TesseractBpSinterDecoder(BPParams::Osd(max_iter), std::nullopt, std::nullopt, true, true,
+                                    true, DEFAULT_NUM_PASSES);
   }
   static TesseractBpSinterDecoder MultiPassBpOsdFast(size_t max_iter = 10) {
-    return TesseractBpSinterDecoder(BPParams::Fast(max_iter), 10, 0, true, true, true, 2);
+    return TesseractBpSinterDecoder(BPParams::Fast(max_iter), std::nullopt, std::nullopt, true,
+                                    true, true, DEFAULT_NUM_PASSES);
   }
 
-  TesseractBpSinterCompiledDecoder compile_decoder_for_dem(const py::object& dem) {
+  // The BPParams actually handed to the native decoders, with OSD settings resolved.
+  BPParams effective_params() const {
+    BPParams p = params;
+    const int order = osd_order.value_or(params.osd_order);
+    const int weight = osd_weight.value_or(params.osd_weight);
+    if (use_osd && order >= 0) {
+      p.osd_order = order;
+      p.osd_weight = std::max(0, weight);
+    } else {
+      p.osd_order = -1;
+    }
+    return p;
+  }
+
+  TesseractBpSinterCompiledDecoder compile_decoder_for_dem(const py::object& dem) const {
     const stim::DetectorErrorModel stim_dem =
         tesseract_decoder::parse_py_object<stim::DetectorErrorModel>(dem);
+    const BPParams eff = effective_params();
 
     if (use_multipass) {
-      BPParams mp_params = params;
-      if (use_osd || osd_order > 0 || osd_weight > 0) {
-        mp_params.osd_order = static_cast<int>(osd_order);
-        mp_params.osd_weight = static_cast<int>(osd_weight);
-      }
-      MultiPassBpConfig mp_config{mp_params, num_passes, {}, mp_params.use_soft_reweighting};
+      MultiPassBpConfig mp_config{eff, num_passes, {}, eff.use_soft_reweighting};
       auto mp_dec = std::make_unique<MultiPassBpDecoder>(stim_dem, mp_config);
       return TesseractBpSinterCompiledDecoder{
           .decoder = nullptr,
@@ -137,15 +159,8 @@ struct TesseractBpSinterDecoder {
       };
     }
 
-    auto decoder = std::make_unique<TesseractBpDecoder>(stim_dem, params);
-
-    std::shared_ptr<OsdPostProcessor> pp;
-    if (use_osd || osd_order > 0 || osd_weight > 0) {
-      pp = decoder->create_osd_post_processor(osd_order, osd_weight);
-    } else if (params.osd_order >= 0) {
-      pp = decoder->create_osd_post_processor(static_cast<size_t>(params.osd_order),
-                                              static_cast<size_t>(std::max(0, params.osd_weight)));
-    }
+    auto decoder = std::make_unique<TesseractBpDecoder>(stim_dem, eff);
+    std::shared_ptr<OsdPostProcessor> pp = decoder->create_post_processor();
 
     return TesseractBpSinterCompiledDecoder{
         .decoder = std::move(decoder),
@@ -171,10 +186,11 @@ void pybind_bp_sinter_compat(py::module& root) {
            py::kw_only(), py::arg("bit_packed_detection_event_data"));
 
   py::class_<TesseractBpSinterDecoder>(m, "TesseractBpSinterDecoder")
-      .def(py::init<BPParams, size_t, size_t, bool, bool, bool, size_t>(),
-           py::arg("params") = BPParams(), py::arg("osd_order") = 0, py::arg("osd_weight") = 0,
-           py::arg("use_osd") = false, py::arg("use_batched_bp") = true,
-           py::arg("use_multipass") = false, py::arg("num_passes") = 2)
+      .def(py::init<BPParams, std::optional<int>, std::optional<int>, bool, bool, bool, size_t>(),
+           py::arg("params") = BPParams(), py::arg("osd_order") = py::none(),
+           py::arg("osd_weight") = py::none(), py::arg("use_osd") = true,
+           py::arg("use_batched_bp") = true, py::arg("use_multipass") = DEFAULT_MULTIPASS,
+           py::arg("num_passes") = DEFAULT_NUM_PASSES)
       .def_static("BpOsd", &TesseractBpSinterDecoder::BpOsd, py::arg("max_iter") = DEFAULT_MAX_ITER)
       .def_static("BpOsdFast", &TesseractBpSinterDecoder::BpOsdFast, py::arg("max_iter") = 10)
       .def_static("MultiPassBpOsd", &TesseractBpSinterDecoder::MultiPassBpOsd,
@@ -188,6 +204,8 @@ void pybind_bp_sinter_compat(py::module& root) {
       .def_readwrite("use_batched_bp", &TesseractBpSinterDecoder::use_batched_bp)
       .def_readwrite("use_multipass", &TesseractBpSinterDecoder::use_multipass)
       .def_readwrite("num_passes", &TesseractBpSinterDecoder::num_passes)
+      .def("effective_params", &TesseractBpSinterDecoder::effective_params,
+           "Returns the BPParams passed to the native decoder after resolving OSD settings.")
       .def("compile_decoder_for_dem", &TesseractBpSinterDecoder::compile_decoder_for_dem,
            py::kw_only(), py::arg("dem"));
 }

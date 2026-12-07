@@ -39,6 +39,15 @@ constexpr size_t DEFAULT_MAX_ITER = 20;
 constexpr bool DEFAULT_STOP_AT_CONVERGENCE = true;
 constexpr bool DEFAULT_RANDOM_SCHEDULE = true;
 constexpr uint64_t DEFAULT_RANDOM_SEED = 0;
+constexpr float DEFAULT_NORMALIZATION_FACTOR = 0.75f;
+constexpr int DEFAULT_OSD_ORDER = 10;
+constexpr int DEFAULT_OSD_WEIGHT = 2;
+constexpr float DEFAULT_OSD_TRUNCATION_FACTOR = 1.2f;
+
+// Multi-pass defaults live here (rather than in multi_pass_bp_decoder.h) so the CLI, the C++
+// MultiPassBpConfig, and the Python/Sinter bindings all share one source of truth.
+constexpr bool DEFAULT_MULTIPASS = true;
+constexpr size_t DEFAULT_NUM_PASSES = 2;
 
 enum class BpMode {
   kFull = 0,
@@ -56,13 +65,16 @@ enum class BpReweightMode {
 struct BPParams {
   size_t max_iter = DEFAULT_MAX_ITER;
   bool stop_at_convergence = DEFAULT_STOP_AT_CONVERGENCE;
-  float normalization_factor = 0.875f;
+  float normalization_factor = DEFAULT_NORMALIZATION_FACTOR;
   bool random_schedule = DEFAULT_RANDOM_SCHEDULE;
   uint64_t random_seed = DEFAULT_RANDOM_SEED;
-  float osd_truncation_factor = 1.2f;
+  float osd_truncation_factor = DEFAULT_OSD_TRUNCATION_FACTOR;
   bool osd_early_exit = true;
-  int osd_order = -1;
-  int osd_weight = 0;
+  // A negative osd_order disables OSD post-processing.
+  int osd_order = DEFAULT_OSD_ORDER;
+  int osd_weight = DEFAULT_OSD_WEIGHT;
+  // Legacy switch kept for API compatibility: when false, soft reweight modes in multi-pass
+  // decoding fall back to hard reweighting. bp_reweight_mode is the primary control.
   bool use_soft_reweighting = true;
   BpMode bp_mode = BpMode::kFull;
 
@@ -80,7 +92,8 @@ struct BPParams {
   bool osd_partial_sort = true;
   bool osd_cluster_decompose = false;
 
-  static BPParams Osd(size_t max_iter = DEFAULT_MAX_ITER, int osd_order = 24, int osd_weight = 2) {
+  static BPParams Osd(size_t max_iter = DEFAULT_MAX_ITER, int osd_order = DEFAULT_OSD_ORDER,
+                      int osd_weight = DEFAULT_OSD_WEIGHT) {
     BPParams p;
     p.max_iter = max_iter;
     p.osd_order = osd_order;
@@ -93,8 +106,6 @@ struct BPParams {
     p.max_iter = max_iter;
     p.osd_order = osd_order;
     p.osd_weight = osd_weight;
-    p.osd_truncation_factor = 1.2f;
-    p.osd_early_exit = true;
     return p;
   }
 

@@ -20,6 +20,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <random>
 #include <sstream>
@@ -52,18 +53,18 @@ struct Args {
   std::string out_fname;
   std::string out_format;
 
-  size_t max_iter = 20;
+  size_t max_iter = DEFAULT_MAX_ITER;
   size_t num_threads = 1;
-  double normalization_factor = 0.75;
-  int osd_order = 10;
-  int osd_weight = 2;
+  double normalization_factor = DEFAULT_NORMALIZATION_FACTOR;
+  int osd_order = DEFAULT_OSD_ORDER;
+  int osd_weight = DEFAULT_OSD_WEIGHT;
   bool fast = false;
   bool use_batched_bp = true;
-  bool random_schedule = true;
-  double osd_truncation_factor = 1.2;
+  bool random_schedule = DEFAULT_RANDOM_SCHEDULE;
+  double osd_truncation_factor = DEFAULT_OSD_TRUNCATION_FACTOR;
   bool profile = false;
-  bool multipass = true;
-  size_t num_passes = 2;
+  bool multipass = DEFAULT_MULTIPASS;
+  size_t num_passes = DEFAULT_NUM_PASSES;
   bool multipass_soft_reweight = true;
   std::string bp_mode_str = "full";
 
@@ -244,6 +245,14 @@ struct Args {
   }
 };
 
+// BPParams stores these as float; printing the widened double would record e.g. 1.2f as
+// 1.2000000476837158, so round-trip through the shortest float decimal form instead.
+static double float_param_for_json(float x) {
+  std::ostringstream ss;
+  ss << std::setprecision(std::numeric_limits<float>::digits10) << x;
+  return std::stod(ss.str());
+}
+
 int main(int argc, char* argv[]) {
   std::cout.precision(16);
   argparse::ArgumentParser program("bp");
@@ -269,18 +278,23 @@ int main(int argc, char* argv[]) {
   program.add_argument("--out").help("File to write predictions to").store_into(args.out_fname);
   program.add_argument("--out-format").help("Format of output file").store_into(args.out_format);
 
-  program.add_argument("--max-iter").default_value(size_t(20)).store_into(args.max_iter);
+  program.add_argument("--max-iter").default_value(DEFAULT_MAX_ITER).store_into(args.max_iter);
   program.add_argument("--normalization-factor")
-      .default_value(0.75)
+      .default_value(static_cast<double>(DEFAULT_NORMALIZATION_FACTOR))
       .store_into(args.normalization_factor);
-  program.add_argument("--osd-order").default_value(10).store_into(args.osd_order);
-  program.add_argument("--osd-weight").default_value(2).store_into(args.osd_weight);
+  program.add_argument("--osd-order")
+      .help("OSD order (negative disables OSD in monolithic mode)")
+      .default_value(DEFAULT_OSD_ORDER)
+      .store_into(args.osd_order);
+  program.add_argument("--osd-weight")
+      .default_value(DEFAULT_OSD_WEIGHT)
+      .store_into(args.osd_weight);
   program.add_argument("--osd-truncation-factor")
       .help(
           "Multiplier defining the maximum number of free columns for the dense OSD Gaussian "
           "elimination matrix (e.g. 1.2 bounds to 1.2x the number of defect detectors). Use 0.0 to "
           "disable truncation.")
-      .default_value(1.2)
+      .default_value(static_cast<double>(DEFAULT_OSD_TRUNCATION_FACTOR))
       .store_into(args.osd_truncation_factor);
   program.add_argument("--disable-osd-early-exit")
       .help("Disable residual syndrome early stopping in OSD elimination")
@@ -371,7 +385,7 @@ int main(int argc, char* argv[]) {
       .action([&args](const std::string&) { args.random_schedule = false; });
   program.add_argument("--num-passes")
       .help("Number of passes in Multi-Pass BP (default: 2)")
-      .default_value(size_t(2))
+      .default_value(DEFAULT_NUM_PASSES)
       .store_into(args.num_passes);
   program.add_argument("--bp-reweight")
       .help(
@@ -616,7 +630,7 @@ int main(int argc, char* argv[]) {
   std::string decoder_name = std::string(args.multipass ? "multipass-" : "") +
                              std::string(args.use_batched_bp ? "batched-" : "scalar-") +
                              (params.random_schedule ? "random-" : "") + "serial-bp";
-  if (args.multipass || args.osd_order >= 0) {
+  if (args.osd_order >= 0) {
     decoder_name += "+osd";
   }
 
@@ -652,6 +666,33 @@ int main(int argc, char* argv[]) {
     reweight_str = "soft_llr_pure";
 
   if (!args.stats_out_fname.empty()) {
+    const char* bp_mode_effective = (params.bp_mode == BpMode::kWavefront) ? "wavefront" : "full";
+    nlohmann::json config_json = {
+        {"multipass", args.multipass},
+        {"num_passes", args.num_passes},
+        {"max_iter", params.max_iter},
+        {"normalization_factor", float_param_for_json(params.normalization_factor)},
+        {"stop_at_convergence", params.stop_at_convergence},
+        {"random_seed", params.random_seed},
+        {"bp_mode", bp_mode_effective},
+        {"bp_mode_requested", args.bp_mode_str},
+        {"bp_simd_batch", params.bp_simd_batch},
+        {"bp_compaction", params.bp_compaction},
+        {"bp_merge_duplicates", params.bp_merge_duplicates},
+        {"bp_serial_schedule", params.bp_serial_schedule},
+        {"bp_random_order", params.random_schedule},
+        {"bp_reweight_mode", reweight_str},
+        {"osd_early_exit", params.osd_early_exit},
+        {"osd_col_truncation", params.osd_col_truncation},
+        {"osd_partial_sort", params.osd_partial_sort},
+        {"osd_truncation_factor", float_param_for_json(params.osd_truncation_factor)},
+        {"osd_cluster_decompose", params.osd_cluster_decompose},
+        {"osd_order", params.osd_order},
+        {"osd_weight", params.osd_weight},
+        {"fast", args.fast},
+        {"num_threads", args.num_threads},
+        {"sample_seed", args.sample_seed},
+    };
     nlohmann::json stats_json = {
         {"circuit_path", args.circuit_path},
         {"dem_path", args.dem_path},
@@ -676,20 +717,7 @@ int main(int argc, char* argv[]) {
         {"t_post", dagg.t_post},
         {"t_construct", dagg.t_construct},
         {"t_deinterleave", dagg.t_deinterleave},
-        {"config",
-         {{"multipass", args.multipass},
-          {"bp_simd_batch", args.bp_simd_batch},
-          {"bp_compaction", args.bp_compaction},
-          {"bp_merge_duplicates", args.bp_merge_duplicates},
-          {"bp_serial_schedule", args.bp_serial_schedule},
-          {"bp_random_order", args.random_schedule},
-          {"bp_reweight_mode", reweight_str},
-          {"osd_early_exit", args.osd_early_exit},
-          {"osd_col_truncation", args.osd_col_truncation},
-          {"osd_partial_sort", args.osd_partial_sort},
-          {"osd_cluster_decompose", args.osd_cluster_decompose},
-          {"osd_order", args.osd_order},
-          {"osd_weight", args.osd_weight}}},
+        {"config", config_json},
         {"decoder", decoder_name},
         {"total_time_seconds", cpu_time},
         {"cpu_time_seconds", cpu_time},

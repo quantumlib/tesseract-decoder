@@ -21,10 +21,30 @@ namespace bp {
 void add_bp_module(py::module& root) {
   auto m = root.def_submodule("bp", "Module containing the Belief Propagation decoder");
 
+  m.attr("DEFAULT_MAX_ITER") = DEFAULT_MAX_ITER;
+  m.attr("DEFAULT_NORMALIZATION_FACTOR") = DEFAULT_NORMALIZATION_FACTOR;
+  m.attr("DEFAULT_OSD_ORDER") = DEFAULT_OSD_ORDER;
+  m.attr("DEFAULT_OSD_WEIGHT") = DEFAULT_OSD_WEIGHT;
+  m.attr("DEFAULT_OSD_TRUNCATION_FACTOR") = DEFAULT_OSD_TRUNCATION_FACTOR;
+  m.attr("DEFAULT_MULTIPASS") = DEFAULT_MULTIPASS;
+  m.attr("DEFAULT_NUM_PASSES") = DEFAULT_NUM_PASSES;
+
+  py::enum_<BpMode>(m, "BpMode", "BP execution mode.")
+      .value("Full", BpMode::kFull)
+      .value("Wavefront", BpMode::kWavefront);
+
+  py::enum_<BpReweightMode>(m, "BpReweightMode", "Cross-pass LLR reweighting mode for multi-pass.")
+      .value("Soft", BpReweightMode::kSoft)
+      .value("Hard", BpReweightMode::kHard)
+      .value("NoReweight", BpReweightMode::kNone)
+      .value("SoftLlr", BpReweightMode::kSoftLlr)
+      .value("SoftLlrPure", BpReweightMode::kSoftLlrPure);
+
   py::class_<BPParams>(m, "BPParams", "Configuration for the Belief Propagation decoder.")
       .def(py::init<>())
       .def_static("Osd", &BPParams::Osd, py::arg("max_iter") = DEFAULT_MAX_ITER,
-                  py::arg("osd_order") = 24, py::arg("osd_weight") = 2)
+                  py::arg("osd_order") = DEFAULT_OSD_ORDER,
+                  py::arg("osd_weight") = DEFAULT_OSD_WEIGHT)
       .def_static("Fast", &BPParams::Fast, py::arg("max_iter") = 10, py::arg("osd_order") = 10,
                   py::arg("osd_weight") = 0)
       .def_readwrite("max_iter", &BPParams::max_iter)
@@ -37,7 +57,17 @@ void add_bp_module(py::module& root) {
       .def_readwrite("osd_order", &BPParams::osd_order)
       .def_readwrite("osd_weight", &BPParams::osd_weight)
       .def_readwrite("use_soft_reweighting", &BPParams::use_soft_reweighting)
-      .def_readwrite("osd_cluster_decompose", &BPParams::osd_cluster_decompose);
+      .def_readwrite("bp_mode", &BPParams::bp_mode)
+      .def_readwrite("bp_simd_batch", &BPParams::bp_simd_batch)
+      .def_readwrite("bp_compaction", &BPParams::bp_compaction)
+      .def_readwrite("bp_merge_duplicates", &BPParams::bp_merge_duplicates)
+      .def_readwrite("bp_serial_schedule", &BPParams::bp_serial_schedule)
+      .def_readwrite("bp_reweight_mode", &BPParams::bp_reweight_mode)
+      .def_readwrite("osd_col_truncation", &BPParams::osd_col_truncation)
+      .def_readwrite("osd_partial_sort", &BPParams::osd_partial_sort)
+      .def_readwrite("osd_cluster_decompose", &BPParams::osd_cluster_decompose)
+      .def(py::self == py::self)
+      .def(py::self != py::self);
 
   py::class_<OsdPostProcessor, std::shared_ptr<OsdPostProcessor>>(m, "OsdPostProcessor")
       .def(py::init<const TannerGraph&, size_t, size_t>(), py::arg("graph"),
@@ -121,8 +151,8 @@ void add_bp_module(py::module& root) {
 
   py::class_<MultiPassBpConfig>(m, "MultiPassBpConfig")
       .def(py::init<BPParams, size_t, std::vector<int>, bool>(), py::arg("params") = BPParams(),
-           py::arg("num_passes") = 2, py::arg("detector_components") = std::vector<int>(),
-           py::arg("soft_reweight") = true)
+           py::arg("num_passes") = DEFAULT_NUM_PASSES,
+           py::arg("detector_components") = std::vector<int>(), py::arg("soft_reweight") = true)
       .def_readwrite("params", &MultiPassBpConfig::params)
       .def_readwrite("num_passes", &MultiPassBpConfig::num_passes)
       .def_readwrite("detector_components", &MultiPassBpConfig::detector_components)
@@ -139,7 +169,7 @@ void add_bp_module(py::module& root) {
                  tesseract_decoder::parse_py_object<stim::DetectorErrorModel>(dem), params,
                  num_passes);
            }),
-           py::arg("dem"), py::arg("params"), py::arg("num_passes") = 2)
+           py::arg("dem"), py::arg("params"), py::arg("num_passes") = DEFAULT_NUM_PASSES)
       .def_property_readonly("num_detectors", &MultiPassBpDecoder::total_detectors)
       .def_property_readonly("total_detectors", &MultiPassBpDecoder::total_detectors)
       .def_property_readonly("num_observables", &MultiPassBpDecoder::num_observables)

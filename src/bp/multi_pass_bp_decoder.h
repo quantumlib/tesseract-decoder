@@ -25,7 +25,7 @@ struct LocalReweightRule {
 
 struct MultiPassBpConfig {
   BPParams params;
-  size_t num_passes = 2;
+  size_t num_passes = DEFAULT_NUM_PASSES;
   std::vector<int> detector_components;
   bool soft_reweight = true;
 };
@@ -34,7 +34,8 @@ class MultiPassBpDecoder {
  public:
   MultiPassBpDecoder(const stim::DetectorErrorModel& dem, const MultiPassBpConfig& config);
   MultiPassBpDecoder(const stim::DetectorErrorModel& dem, const BPParams& params,
-                     size_t num_passes = 2, const std::vector<int>& detector_components = {});
+                     size_t num_passes = DEFAULT_NUM_PASSES,
+                     const std::vector<int>& detector_components = {});
 
   std::vector<uint8_t> decode(const std::vector<uint64_t>& detection_events);
   std::vector<std::vector<uint8_t>> decode_batch(

@@ -240,6 +240,39 @@ TEST(BpSerialMinSumTest, MultiPassBpBasisTagClassification) {
   EXPECT_EQ(classified[3], 1);
 }
 
+TEST(BpSerialMinSumTest, UnifiedDefaults) {
+  // These values define the default Multi-Pass BP-OSD configuration shared by the CLI, the C++
+  // API and the Python/Sinter bindings. Changing them changes published benchmark semantics.
+  BPParams p;
+  EXPECT_EQ(p.max_iter, 20);
+  EXPECT_FLOAT_EQ(p.normalization_factor, 0.75f);
+  EXPECT_EQ(p.osd_order, 10);
+  EXPECT_EQ(p.osd_weight, 2);
+  EXPECT_EQ(p.bp_reweight_mode, BpReweightMode::kSoftLlr);
+  EXPECT_EQ(p.bp_mode, BpMode::kFull);
+  EXPECT_TRUE(p.stop_at_convergence);
+  EXPECT_TRUE(p.random_schedule);
+  EXPECT_TRUE(p.bp_serial_schedule);
+  EXPECT_TRUE(p.bp_simd_batch);
+  EXPECT_TRUE(p.bp_merge_duplicates);
+  EXPECT_FALSE(p.bp_compaction);
+  EXPECT_TRUE(p.osd_early_exit);
+  EXPECT_TRUE(p.osd_col_truncation);
+  EXPECT_TRUE(p.osd_partial_sort);
+  EXPECT_FLOAT_EQ(p.osd_truncation_factor, 1.2f);
+  EXPECT_FALSE(p.osd_cluster_decompose);
+  EXPECT_TRUE(p.use_soft_reweighting);
+
+  EXPECT_TRUE(DEFAULT_MULTIPASS);
+  EXPECT_EQ(DEFAULT_NUM_PASSES, 2);
+  MultiPassBpConfig mp;
+  EXPECT_EQ(mp.num_passes, 2);
+  EXPECT_TRUE(mp.soft_reweight);
+  EXPECT_EQ(mp.params, BPParams());
+
+  EXPECT_EQ(BPParams::Osd(), BPParams());
+}
+
 TEST(BpSerialMinSumTest, BpParamsPresetsAndClusterOsd) {
   stim::DetectorErrorModel dem(R"DEM(
     error(0.1) D0 D1 L0
@@ -253,8 +286,13 @@ TEST(BpSerialMinSumTest, BpParamsPresetsAndClusterOsd) {
 
   BPParams osd_params = BPParams::Osd(10);
   EXPECT_EQ(osd_params.max_iter, 10);
-  EXPECT_EQ(osd_params.osd_order, 24);
-  EXPECT_EQ(osd_params.osd_weight, 2);
+  EXPECT_EQ(osd_params.osd_order, DEFAULT_OSD_ORDER);
+  EXPECT_EQ(osd_params.osd_weight, DEFAULT_OSD_WEIGHT);
+
+  BPParams osd_override = BPParams::Osd(15, 24, 3);
+  EXPECT_EQ(osd_override.max_iter, 15);
+  EXPECT_EQ(osd_override.osd_order, 24);
+  EXPECT_EQ(osd_override.osd_weight, 3);
 
   BPParams fast_params = BPParams::Fast(5);
   EXPECT_EQ(fast_params.max_iter, 5);

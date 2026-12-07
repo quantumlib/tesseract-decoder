@@ -93,6 +93,8 @@ class TestStubFilesExist:
         "tesseract_sinter_compat.pyi",
         "utils.pyi",
         "viz.pyi",
+        "bp.pyi",
+        "bp_sinter_compat.pyi",
     ]
 
     @pytest.mark.parametrize("filename", EXPECTED_STUBS)
@@ -133,6 +135,14 @@ class TestStubContents:
         "DetectorOrderMethod",
         "Visualizer",
         "make_tesseract_sinter_decoders_dict",
+        "BPParams",
+        "BpMode",
+        "BpReweightMode",
+        "MultiPassBpConfig",
+        "MultiPassBpDecoder",
+        "TesseractBpDecoder",
+        "TesseractBpSinterDecoder",
+        "TesseractBpSinterCompiledDecoder",
     ]
 
     @pytest.mark.parametrize("symbol", EXPECTED_SYMBOLS)
