@@ -115,6 +115,8 @@ pybind_library(
         "visualization.pybind.h",
         "tesseract.pybind.h",
         "tesseract_sinter_compat.pybind.h",
+        "bp/bp.pybind.h",
+        "bp/bp_sinter_compat.pybind.h",
         "multi_pass/multi_pass_sinter_compat.pybind.h",
     ],
     copts = OPT_COPTS,
@@ -124,6 +126,7 @@ pybind_library(
         ":libsimplex",
         ":libsinter_compat",
         ":libtesseract",
+        ":libbp",
     ],
 )
 
@@ -402,5 +405,72 @@ cc_binary(
         ":libsimplex",
         "@argparse",
         "@nlohmann_json//:json",
+    ],
+)
+
+cc_library(
+    name = "libbp",
+    srcs = [
+        "bp/bp_serial_min_sum.cc",
+        "bp/tanner_graph.cc",
+        "bp/tesseract_bp_decoder.cc",
+        "bp/osd_post_processor.cc",
+        "bp/multi_pass_bp_decoder.cc",
+    ],
+    hdrs = [
+        "bp/bp_params.h",
+        "bp/bp_serial_min_sum.h",
+        "bp/tanner_graph.h",
+        "bp/tanner_graph_util.h",
+        "bp/tesseract_bp_decoder.h",
+        "bp/osd_post_processor.h",
+        "bp/multi_pass_bp_decoder.h",
+    ],
+    copts = OPT_COPTS,
+    linkopts = OPT_LINKOPTS,
+    includes = ["."],
+    deps = [
+        "@stim//:stim_lib",
+        ":libcommon",
+        ":libdem_decomposition",
+        ":liberror_correlations",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "bp_tests",
+    srcs = [
+        "bp/bp_serial_min_sum.test.cc",
+        "bp/tanner_graph.test.cc",
+        "bp/osd_post_processor.test.cc",
+    ],
+    copts = OPT_COPTS,
+    linkopts = OPT_LINKOPTS,
+    deps = [
+        ":libbp",
+        "@gtest",
+        "@gtest//:gtest_main",
+        "@stim//:stim_lib",
+    ],
+)
+
+test_suite(
+    name = "bp_test",
+    tests = [":bp_tests"],
+)
+
+cc_binary(
+    name = "bp",
+    srcs = ["bp_main.cc"],
+    copts = OPT_COPTS,
+    linkopts = OPT_LINKOPTS,
+    deps = [
+        ":libbp",
+        ":libcommon",
+        ":libutils",
+        "@argparse",
+        "@nlohmann_json//:json",
+        "@stim//:stim_lib",
     ],
 )
