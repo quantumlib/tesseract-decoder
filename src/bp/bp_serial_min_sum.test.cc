@@ -248,7 +248,7 @@ TEST(BpSerialMinSumTest, UnifiedDefaults) {
   EXPECT_FLOAT_EQ(p.normalization_factor, 0.75f);
   EXPECT_EQ(p.osd_order, 10);
   EXPECT_EQ(p.osd_weight, 2);
-  EXPECT_EQ(p.bp_reweight_mode, BpReweightMode::kSoftLlr);
+  EXPECT_EQ(p.bp_reweight_mode, BpReweightMode::kHard);
   EXPECT_EQ(p.bp_mode, BpMode::kFull);
   EXPECT_TRUE(p.stop_at_convergence);
   EXPECT_TRUE(p.random_schedule);

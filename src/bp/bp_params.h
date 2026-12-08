@@ -62,6 +62,8 @@ enum class BpReweightMode {
   kSoftLlrPure = 4,
 };
 
+constexpr BpReweightMode DEFAULT_BP_REWEIGHT_MODE = BpReweightMode::kHard;
+
 struct BPParams {
   size_t max_iter = DEFAULT_MAX_ITER;
   bool stop_at_convergence = DEFAULT_STOP_AT_CONVERGENCE;
@@ -85,7 +87,7 @@ struct BPParams {
 
   // BP Algorithmic flags:
   bool bp_serial_schedule = true;
-  BpReweightMode bp_reweight_mode = BpReweightMode::kSoftLlr;
+  BpReweightMode bp_reweight_mode = DEFAULT_BP_REWEIGHT_MODE;
 
   // OSD Computational flags:
   bool osd_col_truncation = true;

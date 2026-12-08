@@ -40,6 +40,8 @@ void add_bp_module(py::module& root) {
       .value("SoftLlr", BpReweightMode::kSoftLlr)
       .value("SoftLlrPure", BpReweightMode::kSoftLlrPure);
 
+  m.attr("DEFAULT_BP_REWEIGHT_MODE") = DEFAULT_BP_REWEIGHT_MODE;
+
   py::class_<BPParams>(m, "BPParams", "Configuration for the Belief Propagation decoder.")
       .def(py::init<>())
       .def_static("Osd", &BPParams::Osd, py::arg("max_iter") = DEFAULT_MAX_ITER,

@@ -63,7 +63,7 @@ class MultiPassBpDecoder {
 
   size_t num_passes_;
   bool soft_reweight_ = true;
-  BpReweightMode reweight_mode_ = BpReweightMode::kSoftLlr;
+  BpReweightMode reweight_mode_ = DEFAULT_BP_REWEIGHT_MODE;
   // Maps a global detector id to its index within its own component decoder (and reverse).
   std::vector<uint32_t> global_to_local_det_;
   std::array<std::vector<uint32_t>, 2> local_to_global_det_;

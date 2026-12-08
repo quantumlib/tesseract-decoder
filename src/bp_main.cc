@@ -65,7 +65,7 @@ struct Args {
   bool profile = false;
   bool multipass = DEFAULT_MULTIPASS;
   size_t num_passes = DEFAULT_NUM_PASSES;
-  bool multipass_soft_reweight = true;
+  bool multipass_soft_reweight = false;
   std::string bp_mode_str = "full";
 
   // BP and OSD configuration flags
@@ -73,7 +73,7 @@ struct Args {
   bool bp_compaction = false;
   bool bp_merge_duplicates = true;
   bool bp_serial_schedule = true;
-  BpReweightMode bp_reweight_mode = BpReweightMode::kSoftLlr;
+  BpReweightMode bp_reweight_mode = DEFAULT_BP_REWEIGHT_MODE;
   bool osd_early_exit = true;
   bool osd_col_truncation = true;
   bool osd_partial_sort = true;
@@ -390,8 +390,9 @@ int main(int argc, char* argv[]) {
       .store_into(args.num_passes);
   program.add_argument("--bp-reweight")
       .help(
-          "Cross-pass LLR reweighting mode: soft_llr (hybrid OSD+BP LLR, default), "
-          "soft_llr_pure (pure BP LLR, no OSD), soft (75/25 blend), hard (100%), or none")
+          "Cross-pass LLR reweighting mode: hard (100%, default), "
+          "soft (75/25 blend), soft_llr (hybrid OSD+BP LLR), "
+          "soft_llr_pure (pure BP LLR, no OSD), or none")
       .action([&args](const std::string& val) {
         if (val == "soft") {
           args.bp_reweight_mode = BpReweightMode::kSoft;
@@ -415,21 +416,22 @@ int main(int argc, char* argv[]) {
       });
   program.add_argument("--bp-soft-reweight")
       .help(
-          "Enable soft (75% conditional / 25% prior) cross-pass LLR reweighting (default: enabled)")
+          "Enable soft (75% conditional / 25% prior) cross-pass LLR reweighting (default: "
+          "disabled)")
       .flag()
       .action([&args](const std::string&) {
         args.bp_reweight_mode = BpReweightMode::kSoft;
         args.multipass_soft_reweight = true;
       });
   program.add_argument("--no-bp-soft-reweight")
-      .help("Disable soft cross-pass LLR reweighting (use hard replacement)")
+      .help("Disable soft cross-pass LLR reweighting (use hard replacement, default)")
       .flag()
       .action([&args](const std::string&) {
         args.bp_reweight_mode = BpReweightMode::kHard;
         args.multipass_soft_reweight = false;
       });
   program.add_argument("--multipass-soft-reweight")
-      .help("Use soft LLR reweighting across passes (enabled by default)")
+      .help("Use soft LLR reweighting across passes (disabled by default)")
       .flag()
       .action([&args](const std::string&) {
         args.bp_reweight_mode = BpReweightMode::kSoft;
@@ -656,11 +658,11 @@ int main(int argc, char* argv[]) {
   const size_t osd_shots =
       (dagg.num_shots >= dagg.num_converged) ? (dagg.num_shots - dagg.num_converged) : 0;
 
-  std::string reweight_str = "soft_llr";
+  std::string reweight_str = "hard";
   if (args.bp_reweight_mode == BpReweightMode::kSoft)
     reweight_str = "soft";
-  else if (args.bp_reweight_mode == BpReweightMode::kHard)
-    reweight_str = "hard";
+  else if (args.bp_reweight_mode == BpReweightMode::kSoftLlr)
+    reweight_str = "soft_llr";
   else if (args.bp_reweight_mode == BpReweightMode::kNone)
     reweight_str = "none";
   else if (args.bp_reweight_mode == BpReweightMode::kSoftLlrPure)

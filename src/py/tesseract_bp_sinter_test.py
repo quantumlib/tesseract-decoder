@@ -118,7 +118,7 @@ def _assert_unified_defaults(params):
     assert params.normalization_factor == pytest.approx(0.75)
     assert params.osd_order == 10
     assert params.osd_weight == 2
-    assert params.bp_reweight_mode == bp.BpReweightMode.SoftLlr
+    assert params.bp_reweight_mode == bp.BpReweightMode.Hard
     assert params.bp_mode == bp.BpMode.Full
     assert params.stop_at_convergence
     assert params.random_schedule
@@ -142,6 +142,7 @@ def test_bp_params_unified_defaults():
     assert bp.DEFAULT_OSD_ORDER == 10
     assert bp.DEFAULT_OSD_WEIGHT == 2
     assert bp.DEFAULT_MAX_ITER == 20
+    assert bp.DEFAULT_BP_REWEIGHT_MODE == bp.BpReweightMode.Hard
 
     config = bp.MultiPassBpConfig()
     assert config.num_passes == 2
@@ -154,7 +155,7 @@ def test_bp_params_explicit_overrides_round_trip():
     assert (p.max_iter, p.osd_order, p.osd_weight) == (7, 24, 3)
 
     p = bp.BPParams()
-    p.bp_reweight_mode = bp.BpReweightMode.Hard
+    p.bp_reweight_mode = bp.BpReweightMode.SoftLlr
     p.bp_mode = bp.BpMode.Wavefront
     p.bp_simd_batch = False
     p.bp_compaction = True
@@ -163,7 +164,7 @@ def test_bp_params_explicit_overrides_round_trip():
     p.osd_col_truncation = False
     p.osd_partial_sort = False
     p.osd_cluster_decompose = True
-    assert p.bp_reweight_mode == bp.BpReweightMode.Hard
+    assert p.bp_reweight_mode == bp.BpReweightMode.SoftLlr
     assert p.bp_mode == bp.BpMode.Wavefront
     assert not p.bp_simd_batch
     assert p.bp_compaction
