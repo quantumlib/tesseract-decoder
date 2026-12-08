@@ -291,9 +291,10 @@ int main(int argc, char* argv[]) {
       .store_into(args.osd_weight);
   program.add_argument("--osd-truncation-factor")
       .help(
-          "Multiplier defining the maximum number of free columns for the dense OSD Gaussian "
-          "elimination matrix (e.g. 1.2 bounds to 1.2x the number of defect detectors). Use 0.0 to "
-          "disable truncation.")
+          "Multiplier bounding the number of columns in the dense OSD Gaussian elimination matrix "
+          "to this factor times the number of checks M in the decoding graph (e.g. 1.2 keeps at "
+          "most 1.2*M columns). Only applies with --osd-col-truncation. Use 0.0 to disable "
+          "truncation.")
       .default_value(static_cast<double>(DEFAULT_OSD_TRUNCATION_FACTOR))
       .store_into(args.osd_truncation_factor);
   program.add_argument("--disable-osd-early-exit")
