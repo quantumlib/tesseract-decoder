@@ -131,6 +131,7 @@ def _assert_unified_defaults(params):
     assert params.osd_partial_sort
     assert params.osd_truncation_factor == pytest.approx(1.2)
     assert not params.osd_cluster_decompose
+    assert params.osd_bitpack
 
 
 def test_bp_params_unified_defaults():
@@ -164,6 +165,7 @@ def test_bp_params_explicit_overrides_round_trip():
     p.osd_col_truncation = False
     p.osd_partial_sort = False
     p.osd_cluster_decompose = True
+    p.osd_bitpack = False
     assert p.bp_reweight_mode == bp.BpReweightMode.SoftLlr
     assert p.bp_mode == bp.BpMode.Wavefront
     assert not p.bp_simd_batch
@@ -173,6 +175,7 @@ def test_bp_params_explicit_overrides_round_trip():
     assert not p.osd_col_truncation
     assert not p.osd_partial_sort
     assert p.osd_cluster_decompose
+    assert not p.osd_bitpack
     assert p != bp.BPParams()
 
     for mode in [

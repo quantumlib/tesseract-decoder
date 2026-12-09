@@ -34,7 +34,7 @@ inline bool is_residual_syndrome_satisfied(const stim::simd_bits<64>& S_res,
 OsdPostProcessor::OsdPostProcessor(const TannerGraph& graph, size_t osd_order, size_t osd_weight,
                                    float osd_truncation_factor, bool osd_early_exit,
                                    bool osd_col_truncation, bool osd_partial_sort,
-                                   bool osd_cluster_decompose)
+                                   bool osd_cluster_decompose, bool osd_bitpack)
     : graph_(graph),
       osd_order_(osd_order),
       osd_weight_(osd_weight),
@@ -42,7 +42,8 @@ OsdPostProcessor::OsdPostProcessor(const TannerGraph& graph, size_t osd_order, s
       osd_early_exit_(osd_early_exit),
       osd_col_truncation_(osd_col_truncation),
       osd_partial_sort_(osd_partial_sort),
-      osd_cluster_decompose_(osd_cluster_decompose) {
+      osd_cluster_decompose_(osd_cluster_decompose),
+      osd_bitpack_(osd_bitpack) {
   const size_t num_errors = graph_.num_vars;
   const size_t num_detectors = graph_.num_checks;
   base_var_cost_.assign(num_errors, 1.0);
@@ -949,6 +950,492 @@ std::vector<uint8_t> OsdPostProcessor::process(
                         : std::min(W, trunc_cols);
   profile_.t_sort += seconds_since(t_phase);
 
+  // Unpacked byte-vector baseline for ablating bit-packed stim::simd_bits in RREF and OSD-CS.
+  if (!osd_bitpack_) {
+    t_phase = ProfileClock::now();
+    std::vector<uint8_t> unpivoted_mask_b(num_detectors, 1);
+    std::vector<uint8_t> S_res_b(num_detectors, 0);
+    for (size_t d = 0; d < num_detectors; ++d) {
+      if (S_res[d]) S_res_b[d] = 1;
+    }
+    profile_.t_matrix_build += seconds_since(t_phase);
+
+    t_phase = ProfileClock::now();
+    size_t num_solved = 0, cols_processed = 0;
+    std::vector<size_t> row_to_basis_col;
+    row_to_basis_col.reserve(std::min<size_t>(num_detectors, 512));
+    std::vector<size_t> pivot_det;
+    pivot_det.reserve(std::min<size_t>(num_detectors, 512));
+    std::vector<std::vector<uint8_t>> pivot_elim_vec_b;
+    pivot_elim_vec_b.reserve(std::min<size_t>(num_detectors, 512));
+    std::vector<int32_t> det_to_piv_row(num_detectors, -1);
+
+    std::vector<uint8_t> col_eliminated(W, 0);
+    struct FreeCandidate {
+      size_t working_idx;
+      std::vector<size_t> piv_rows;
+    };
+    std::vector<FreeCandidate> free_candidates;
+    free_candidates.reserve(max_wide_order + 64);
+
+    std::vector<uint8_t> v_b(num_detectors, 0);
+    std::vector<uint8_t> v_orig_b(num_detectors, 0);
+
+    auto is_sat_b = [&]() -> bool {
+      const uint8_t* sp = S_res_b.data();
+      const uint8_t* up = unpivoted_mask_b.data();
+      for (size_t d = 0; d < num_detectors; ++d) {
+        if (sp[d] & up[d]) return false;
+      }
+      return true;
+    };
+
+    auto eliminate_col_b = [&](size_t i, bool record_free = true) {
+      col_eliminated[i] = 1;
+      cols_processed++;
+      size_t c = working_cols[i];
+      std::fill(v_b.begin(), v_b.end(), 0);
+      if (osd_early_exit_) {
+        for (size_t e = graph_.var_edge_offsets[c]; e < graph_.var_edge_offsets[c + 1]; ++e) {
+          size_t d = graph_.var_edges[e];
+          int32_t q = det_to_piv_row[d];
+          if (q >= 0) {
+            const uint8_t* __restrict piv = pivot_elim_vec_b[q].data();
+            uint8_t* __restrict vp = v_b.data();
+            for (size_t k = 0; k < num_detectors; ++k) vp[k] ^= piv[k];
+          } else {
+            v_b[d] ^= 1;
+          }
+        }
+      } else {
+        std::fill(v_orig_b.begin(), v_orig_b.end(), 0);
+        for (size_t e = graph_.var_edge_offsets[c]; e < graph_.var_edge_offsets[c + 1]; ++e) {
+          size_t d = graph_.var_edges[e];
+          v_orig_b[d] = 1;
+          if (unpivoted_mask_b[d]) v_b[d] = 1;
+        }
+        for (size_t q = 0; q < num_solved; ++q) {
+          if (v_orig_b[pivot_det[q]]) {
+            const uint8_t* __restrict piv = pivot_elim_vec_b[q].data();
+            uint8_t* __restrict vp = v_b.data();
+            for (size_t k = 0; k < num_detectors; ++k) vp[k] ^= piv[k];
+          }
+        }
+      }
+      size_t d_piv = SIZE_MAX;
+      {
+        const uint8_t* vp = v_b.data();
+        const uint8_t* up = unpivoted_mask_b.data();
+        for (size_t d = 0; d < num_detectors; ++d) {
+          if (vp[d] & up[d]) {
+            d_piv = d;
+            break;
+          }
+        }
+      }
+      if (d_piv != SIZE_MAX) {
+        const size_t piv_idx = num_solved++;
+        unpivoted_mask_b[d_piv] = 0;
+        det_to_piv_row[d_piv] = static_cast<int32_t>(piv_idx);
+        pivot_det.push_back(d_piv);
+        row_to_basis_col.push_back(c);
+        v_b[d_piv] = 0;
+        if (S_res_b[d_piv]) {
+          uint8_t* __restrict sp = S_res_b.data();
+          const uint8_t* __restrict vp = v_b.data();
+          for (size_t k = 0; k < num_detectors; ++k) sp[k] ^= vp[k];
+        }
+        for (size_t q = 0; q < piv_idx; ++q) {
+          if (pivot_elim_vec_b[q][d_piv]) {
+            uint8_t* __restrict pq = pivot_elim_vec_b[q].data();
+            const uint8_t* __restrict vp = v_b.data();
+            for (size_t k = 0; k < num_detectors; ++k) pq[k] ^= vp[k];
+          }
+        }
+        v_b[d_piv] = 1;
+        pivot_elim_vec_b.push_back(v_b);
+      } else if (record_free && osd_weight_ > 0) {
+        std::vector<size_t> rows;
+        for (size_t d = 0; d < num_detectors; ++d) {
+          if (v_b[d]) {
+            rows.push_back(static_cast<size_t>(det_to_piv_row[d]));
+          }
+        }
+        free_candidates.push_back({i, std::move(rows)});
+      }
+    };
+
+    size_t active_free_cap = eff_order;
+    size_t i_sat = 0;
+    for (size_t i = 0; i < W_active && num_solved < num_detectors && !is_sat_b(); ++i) {
+      eliminate_col_b(i, true);
+      i_sat = i + 1;
+    }
+    if (num_solved < num_detectors && !is_sat_b() && max_osd_cols < default_trunc_cols) {
+      if (in_working.empty()) {
+        in_working.assign(num_errors, 0);
+        for (size_t v_col : working_cols) in_working[v_col] = 1;
+      }
+      if (osd_partial_sort_ && default_trunc_cols < num_errors) {
+        std::nth_element(sorted_cols.begin() + max_osd_cols,
+                         sorted_cols.begin() + default_trunc_cols, sorted_cols.end(), cmp);
+      }
+      std::sort(sorted_cols.begin() + max_osd_cols, sorted_cols.begin() + default_trunc_cols, cmp);
+      for (size_t i = max_osd_cols; i < default_trunc_cols; ++i) {
+        size_t v_col = sorted_cols[i];
+        if (!in_working[v_col]) {
+          working_cols.push_back(v_col);
+          in_working[v_col] = 1;
+        }
+      }
+      W = working_cols.size();
+      W_active = W;
+      col_eliminated.resize(W, 0);
+      for (size_t i = i_sat; i < W_active && num_solved < num_detectors && !is_sat_b(); ++i) {
+        eliminate_col_b(i, true);
+        i_sat = i + 1;
+      }
+    }
+    if (out_i_sat != nullptr) *out_i_sat = i_sat;
+
+    if (osd_weight_ > 0) {
+      size_t local_osd0_faults = 0;
+      double local_osd0_weight = 0.0;
+      for (size_t c = 0; c < num_errors; ++c) {
+        if (e_hard[c] && (!use_interior_pullin || in_V_interior[c])) {
+          local_osd0_faults++;
+          local_osd0_weight += var_cost(c);
+        }
+      }
+      for (size_t r = 0; r < num_solved; ++r) {
+        if (S_res_b[pivot_det[r]]) {
+          size_t bc = row_to_basis_col[r];
+          if (e_hard[bc] && (!use_interior_pullin || in_V_interior[bc])) {
+            if (local_osd0_faults > 0) local_osd0_faults--;
+            local_osd0_weight -= var_cost(bc);
+          } else if (!e_hard[bc]) {
+            local_osd0_faults++;
+            local_osd0_weight += var_cost(bc);
+          }
+        }
+      }
+      if (local_osd0_faults >= 3 || local_osd0_weight >= 15.0) {
+        active_free_cap = std::max<size_t>((num_observables > 0) ? 80 : eff_order,
+                                           std::min<size_t>(eff_order * 2, 120));
+      }
+      const size_t elim_free_limit = (active_free_cap > eff_order)
+                                         ? std::min<size_t>(active_free_cap * 2, max_wide_order)
+                                         : eff_order;
+
+      if (use_interior_pullin) {
+        size_t last_int_ehard = i_sat;
+        for (size_t i = i_sat; i < W_active; ++i) {
+          if (in_V_interior[working_cols[i]] && e_hard[working_cols[i]]) last_int_ehard = i + 1;
+        }
+        size_t int_free = 0;
+        for (size_t i = i_sat; i < W_active; ++i) {
+          if (!in_V_interior[working_cols[i]] || col_eliminated[i]) continue;
+          if (i >= last_int_ehard && int_free >= elim_free_limit) break;
+          size_t prev_fc = free_candidates.size();
+          eliminate_col_b(i, true);
+          if (free_candidates.size() > prev_fc) int_free++;
+        }
+      }
+      for (size_t i = i_sat; i < W_active; ++i) {
+        if (col_eliminated[i]) continue;
+        if ((cols_processed - num_solved) >= elim_free_limit) break;
+        eliminate_col_b(i, true);
+      }
+    }
+    const size_t num_solved_active = num_solved;
+    if (!osd_early_exit_) {
+      std::vector<uint8_t> S_res_saved = S_res_b;
+      for (size_t i = 0; i < W; ++i) {
+        if (!col_eliminated[i]) {
+          eliminate_col_b(i, false);
+        }
+      }
+      S_res_b = std::move(S_res_saved);
+    }
+
+    profile_.t_elimination += seconds_since(t_phase);
+    profile_.sum_pivots_found += num_solved;
+    profile_.sum_cols_processed += cols_processed;
+    num_solved = num_solved_active;
+
+    t_phase = ProfileClock::now();
+    double base_hard_cost = 0.0;
+    for (size_t c = 0; c < num_errors; ++c) {
+      if (e_hard[c]) base_hard_cost += var_cost(c);
+    }
+
+    std::vector<double> basis_costs(num_solved, 0.0);
+    for (size_t r = 0; r < num_solved; ++r) {
+      basis_costs[r] = flip_delta(row_to_basis_col[r]);
+    }
+
+    std::vector<uint8_t> S_solved_b(num_solved, 0);
+    double osd0_piv_cost = 0.0;
+    for (size_t r = 0; r < num_solved; ++r) {
+      if (S_res_b[pivot_det[r]]) {
+        S_solved_b[r] = 1;
+        osd0_piv_cost += basis_costs[r];
+      }
+    }
+    const double osd0_weight = base_hard_cost + osd0_piv_cost;
+    double best_weight = osd0_weight;
+
+    std::vector<size_t> free_cols;
+    std::vector<std::vector<uint8_t>> F_columns_b;
+    std::vector<double> F_costs;
+    std::vector<size_t> best_free_indices;
+
+    if (osd_weight_ > 0 && num_solved > 0 && eff_order > 0) {
+      std::vector<uint8_t> active_pivot(num_solved, 0);
+      for (size_t r = 0; r < num_solved; ++r) {
+        size_t bc = row_to_basis_col[r];
+        if (S_solved_b[r] ||
+            (basis_costs[r] < 0.0 && (!use_interior_pullin || in_V_interior[bc]))) {
+          active_pivot[r] = 1;
+        }
+      }
+
+      free_cols.reserve(active_free_cap);
+      F_columns_b.reserve(active_free_cap);
+      F_costs.reserve(active_free_cap);
+
+      for (const auto& fc : free_candidates) {
+        size_t i = fc.working_idx;
+        size_t c = working_cols[i];
+        const bool is_int_ehard = e_hard[c] && (!use_interior_pullin || in_V_interior[c]);
+        if (free_cols.size() >= active_free_cap && !is_int_ehard) continue;
+        bool touches = is_int_ehard;
+        for (size_t r : fc.piv_rows) {
+          if (r < num_solved && active_pivot[r]) {
+            touches = true;
+            break;
+          }
+        }
+        if (!touches) continue;
+        free_cols.push_back(i);
+        std::vector<uint8_t> f_col(num_solved, 0);
+        for (size_t r : fc.piv_rows) {
+          if (r < num_solved) f_col[r] = 1;
+        }
+        F_columns_b.push_back(std::move(f_col));
+        F_costs.push_back(flip_delta(c));
+      }
+
+      const size_t N = free_cols.size();
+      struct ImprovingMove {
+        double weight;
+        uint32_t count;
+        size_t f_idx[4];
+      };
+      std::vector<ImprovingMove> imp_moves;
+      imp_moves.reserve(256);
+
+      auto eval_piv_bytes = [&](const uint8_t* vec) -> double {
+        double piv_w = 0.0;
+        for (size_t r = 0; r < num_solved; ++r) {
+          if (vec[r]) piv_w += basis_costs[r];
+        }
+        return piv_w;
+      };
+
+      std::vector<uint8_t> tmp_b(num_solved);
+      std::vector<uint8_t> s_i_b(num_solved);
+      std::vector<uint8_t> s_ij_b(num_solved);
+      std::vector<double> w1_weight(N, osd0_weight);
+
+      for (size_t idx = 0; idx < N; ++idx) {
+        for (size_t r = 0; r < num_solved; ++r) {
+          tmp_b[r] = S_solved_b[r] ^ F_columns_b[idx][r];
+        }
+        double total_w = base_hard_cost + F_costs[idx] + eval_piv_bytes(tmp_b.data());
+        w1_weight[idx] = total_w;
+        if (total_w < osd0_weight - 1e-6) {
+          imp_moves.push_back({total_w, 1, {idx, 0, 0, 0}});
+        }
+        if (total_w < best_weight) {
+          best_weight = total_w;
+          best_free_indices = {idx};
+        }
+      }
+
+      if (osd_weight_ >= 2) {
+        for (size_t idx = 0; idx < N; ++idx) {
+          for (size_t r = 0; r < num_solved; ++r) {
+            s_i_b[r] = S_solved_b[r] ^ F_columns_b[idx][r];
+          }
+          double base_i = base_hard_cost + F_costs[idx];
+          double bound_i = std::min(osd0_weight, w1_weight[idx]);
+          for (size_t jdx = idx + 1; jdx < N; ++jdx) {
+            for (size_t r = 0; r < num_solved; ++r) {
+              tmp_b[r] = s_i_b[r] ^ F_columns_b[jdx][r];
+            }
+            double total_w = base_i + F_costs[jdx] + eval_piv_bytes(tmp_b.data());
+            if (total_w < std::min(bound_i, w1_weight[jdx]) - 1e-6) {
+              imp_moves.push_back({total_w, 2, {idx, jdx, 0, 0}});
+            }
+            if (total_w < best_weight) {
+              best_weight = total_w;
+              best_free_indices = {idx, jdx};
+            }
+          }
+        }
+
+        if (N >= 3) {
+          std::vector<size_t> w3_cols;
+          w3_cols.reserve(40);
+          for (size_t idx = 0; idx < N && w3_cols.size() < 40; ++idx) {
+            if (F_costs[idx] < 0.0 ||
+                std::abs(llr_int_to_double(posteriors[working_cols[free_cols[idx]]])) < 12.0) {
+              w3_cols.push_back(idx);
+            }
+          }
+          const size_t N3 = w3_cols.size();
+          for (size_t a3 = 0; a3 < N3; ++a3) {
+            size_t idx = w3_cols[a3];
+            for (size_t r = 0; r < num_solved; ++r) {
+              s_i_b[r] = S_solved_b[r] ^ F_columns_b[idx][r];
+            }
+            double base_i = base_hard_cost + F_costs[idx];
+            double bound_i = std::min(osd0_weight, w1_weight[idx]);
+            for (size_t b3 = a3 + 1; b3 < N3; ++b3) {
+              size_t jdx = w3_cols[b3];
+              for (size_t r = 0; r < num_solved; ++r) {
+                s_ij_b[r] = s_i_b[r] ^ F_columns_b[jdx][r];
+              }
+              double base_ij = base_i + F_costs[jdx];
+              double w2_ij = base_ij + eval_piv_bytes(s_ij_b.data());
+              double bound_ij = std::min({bound_i, w1_weight[jdx], w2_ij});
+              for (size_t c3 = b3 + 1; c3 < N3; ++c3) {
+                size_t kdx = w3_cols[c3];
+                for (size_t r = 0; r < num_solved; ++r) {
+                  tmp_b[r] = s_ij_b[r] ^ F_columns_b[kdx][r];
+                }
+                double total_w = base_ij + F_costs[kdx] + eval_piv_bytes(tmp_b.data());
+                if (total_w < std::min(bound_ij, w1_weight[kdx]) - 1e-6) {
+                  imp_moves.push_back({total_w, 3, {idx, jdx, kdx, 0}});
+                }
+                if (total_w < best_weight) {
+                  best_weight = total_w;
+                  best_free_indices = {idx, jdx, kdx};
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (!imp_moves.empty()) {
+        std::sort(
+            imp_moves.begin(), imp_moves.end(),
+            [](const ImprovingMove& a, const ImprovingMove& b) { return a.weight < b.weight; });
+        size_t K = std::min<size_t>(imp_moves.size(), 64);
+        for (size_t a = 0; a < K; ++a) {
+          std::vector<size_t> cur_set(imp_moves[a].f_idx, imp_moves[a].f_idx + imp_moves[a].count);
+          double cur_best_w = imp_moves[a].weight;
+          for (size_t b = 0; b < K; ++b) {
+            if (a == b) continue;
+            bool disjoint = true;
+            for (uint32_t m = 0; m < imp_moves[b].count; ++m) {
+              size_t k = imp_moves[b].f_idx[m];
+              if (std::find(cur_set.begin(), cur_set.end(), k) != cur_set.end()) {
+                disjoint = false;
+                break;
+              }
+            }
+            if (!disjoint) continue;
+            std::vector<size_t> u_set = cur_set;
+            for (uint32_t m = 0; m < imp_moves[b].count; ++m) {
+              u_set.push_back(imp_moves[b].f_idx[m]);
+            }
+            for (size_t r = 0; r < num_solved; ++r) tmp_b[r] = S_solved_b[r];
+            double pert_cost = 0.0;
+            for (size_t k : u_set) {
+              pert_cost += F_costs[k];
+              for (size_t r = 0; r < num_solved; ++r) tmp_b[r] ^= F_columns_b[k][r];
+            }
+            double total_w = base_hard_cost + pert_cost + eval_piv_bytes(tmp_b.data());
+            if (total_w < cur_best_w - 1e-6) {
+              cur_best_w = total_w;
+              cur_set = std::move(u_set);
+              if (total_w < best_weight - 1e-6) {
+                best_weight = total_w;
+                best_free_indices = cur_set;
+              }
+            }
+          }
+        }
+      }
+
+      if (N > 0) {
+        std::vector<uint8_t> in_best_free(N, 0);
+        for (size_t r = 0; r < num_solved; ++r) s_i_b[r] = S_solved_b[r];
+        double cur_free_cost = 0.0;
+        for (size_t k : best_free_indices) {
+          in_best_free[k] = 1;
+          cur_free_cost += F_costs[k];
+          for (size_t r = 0; r < num_solved; ++r) s_i_b[r] ^= F_columns_b[k][r];
+        }
+        bool any_refined = false;
+        for (size_t pass = 0; pass < 2; ++pass) {
+          bool improved = false;
+          for (size_t idx = 0; idx < N; ++idx) {
+            for (size_t r = 0; r < num_solved; ++r) {
+              tmp_b[r] = s_i_b[r] ^ F_columns_b[idx][r];
+            }
+            double cand_fc =
+                in_best_free[idx] ? (cur_free_cost - F_costs[idx]) : (cur_free_cost + F_costs[idx]);
+            double cand_total = base_hard_cost + cand_fc + eval_piv_bytes(tmp_b.data());
+            if (cand_total < best_weight - 1e-6) {
+              best_weight = cand_total;
+              cur_free_cost = cand_fc;
+              in_best_free[idx] ^= 1;
+              for (size_t r = 0; r < num_solved; ++r) s_i_b[r] = tmp_b[r];
+              improved = true;
+              any_refined = true;
+            }
+          }
+          if (!improved) break;
+        }
+        if (any_refined) {
+          best_free_indices.clear();
+          for (size_t idx = 0; idx < N; ++idx) {
+            if (in_best_free[idx]) best_free_indices.push_back(idx);
+          }
+        }
+      }
+    }
+
+    std::vector<uint8_t> S_best_b = S_solved_b;
+    std::vector<uint8_t> e_corr_best(num_errors, 0);
+    size_t corr_size = 0;
+    for (size_t k : best_free_indices) {
+      for (size_t r = 0; r < num_solved; ++r) S_best_b[r] ^= F_columns_b[k][r];
+      e_corr_best[working_cols[free_cols[k]]] = 1;
+      corr_size++;
+    }
+    for (size_t r = 0; r < num_solved; ++r) {
+      if (S_best_b[r]) {
+        e_corr_best[row_to_basis_col[r]] = 1;
+        corr_size++;
+      }
+    }
+    if (out_corr_size != nullptr) *out_corr_size = corr_size + local_corr_total;
+
+    if (predicted_errors != nullptr) predicted_errors->clear();
+    std::vector<uint8_t> obs_result(num_observables, 0);
+    for (size_t c = 0; c < num_errors; ++c) {
+      if (e_hard[c] ^ e_corr_best[c]) record_flipped_var(c, obs_result);
+    }
+    profile_.t_solution += seconds_since(t_phase);
+    profile_.t_total += seconds_since(t_osd_start);
+    return obs_result;
+  }
+
   t_phase = ProfileClock::now();
   stim::simd_bits<64> unpivoted_mask(det_bits);
   for (size_t d = 0; d < num_detectors; ++d) unpivoted_mask[d] = true;
@@ -973,6 +1460,7 @@ std::vector<uint8_t> OsdPostProcessor::process(
   free_candidates.reserve(max_wide_order + 64);
 
   stim::simd_bits<64> v(det_bits);
+  stim::simd_bits<64> v_orig(det_bits);
 
   auto eliminate_col = [&](size_t i, bool record_free = true) {
     col_eliminated[i] = 1;
@@ -990,7 +1478,7 @@ std::vector<uint8_t> OsdPostProcessor::process(
         }
       }
     } else {
-      stim::simd_bits<64> v_orig(det_bits);
+      v_orig.clear();
       for (size_t e = graph_.var_edge_offsets[c]; e < graph_.var_edge_offsets[c + 1]; ++e) {
         size_t d = graph_.var_edges[e];
         v_orig[d] = true;

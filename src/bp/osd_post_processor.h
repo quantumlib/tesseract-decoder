@@ -82,7 +82,7 @@ class OsdPostProcessor {
   OsdPostProcessor(const TannerGraph& graph, size_t osd_order = 0, size_t osd_weight = 0,
                    float osd_truncation_factor = 0.0f, bool osd_early_exit = true,
                    bool osd_col_truncation = true, bool osd_partial_sort = true,
-                   bool osd_cluster_decompose = false);
+                   bool osd_cluster_decompose = false, bool osd_bitpack = true);
 
   std::vector<uint8_t> process(const BPResult& bp_result, const std::vector<LLR_INT>& posteriors,
                                const std::vector<uint64_t>& detection_events,
@@ -108,6 +108,7 @@ class OsdPostProcessor {
   bool osd_col_truncation_;
   bool osd_partial_sort_;
   bool osd_cluster_decompose_;
+  bool osd_bitpack_;
   OsdProfile profile_;
 
   std::vector<double> base_var_cost_;

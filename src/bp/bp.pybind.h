@@ -68,6 +68,7 @@ void add_bp_module(py::module& root) {
       .def_readwrite("osd_col_truncation", &BPParams::osd_col_truncation)
       .def_readwrite("osd_partial_sort", &BPParams::osd_partial_sort)
       .def_readwrite("osd_cluster_decompose", &BPParams::osd_cluster_decompose)
+      .def_readwrite("osd_bitpack", &BPParams::osd_bitpack)
       .def(py::self == py::self)
       .def(py::self != py::self);
 

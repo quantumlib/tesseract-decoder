@@ -236,24 +236,29 @@ TEST(OsdPostProcessorTest, OsdComputationalAblationsPreserveCodeword) {
 
   std::vector<std::vector<uint64_t>> batch = {{0, 2}, {1, 3}, {0, 1, 2, 3}};
 
-  auto run_cfg = [&](bool early_exit, bool col_trunc, bool partial_sort) {
+  auto run_cfg = [&](bool early_exit, bool col_trunc, bool partial_sort, bool bitpack) {
     BPParams p = BPParams::Osd(10, 10, 2);
     p.osd_early_exit = early_exit;
     p.osd_col_truncation = col_trunc;
     p.osd_partial_sort = partial_sort;
+    p.osd_bitpack = bitpack;
     TesseractBpDecoder dec(dem, p);
     auto pp = dec.create_post_processor();
     return dec.decode_batch(batch, pp);
   };
 
-  auto c1 = run_cfg(false, false, false);
-  auto c2 = run_cfg(true, false, false);
-  auto c3 = run_cfg(true, true, false);
-  auto c4 = run_cfg(true, true, true);
+  auto c1 = run_cfg(false, false, false, false);
+  auto c2 = run_cfg(false, false, false, true);
+  auto c3 = run_cfg(true, false, false, false);
+  auto c4 = run_cfg(true, true, false, true);
+  auto c5 = run_cfg(true, true, true, false);
+  auto c6 = run_cfg(true, true, true, true);
 
   EXPECT_EQ(c1, c2);
   EXPECT_EQ(c2, c3);
   EXPECT_EQ(c3, c4);
+  EXPECT_EQ(c4, c5);
+  EXPECT_EQ(c5, c6);
 }
 
 TEST(OsdPostProcessorTest, AdaptiveKStarWindowAndFallback) {
@@ -413,6 +418,68 @@ TEST(OsdPostProcessorTest, ClusterDecomposedLocalOsdExpandsMultiHopChain) {
   ASSERT_EQ(obs.size(), 1u);
   EXPECT_EQ(obs[0], 1);
   EXPECT_EQ(errs, (std::vector<size_t>{0, 1, 2, 3}));
+}
+
+TEST(OsdPostProcessorTest, BitpackMatchesUint8BaselineBitForBit) {
+  // Construct a 130-detector graph (>2 64-bit words) with multiple free columns and low-LLR
+  // clusters so both multi-word RREF and weight-1/2/3 OSD-CS paths execute.
+  const size_t num_checks = 130;
+  std::vector<LLR_INT> priors;
+  std::vector<std::vector<size_t>> var_checks;
+  std::vector<std::vector<int>> hyperedge_observables;
+
+  auto add_var = [&](double llr, std::vector<size_t> checks, std::vector<int> obs) {
+    priors.push_back(llr_double_to_int(llr));
+    var_checks.push_back(std::move(checks));
+    hyperedge_observables.push_back(std::move(obs));
+  };
+
+  for (size_t d = 0; d < num_checks; ++d) {
+    add_var(5.0 + 0.01 * static_cast<double>(d), {d},
+            (d % 17 == 0) ? std::vector<int>{0} : std::vector<int>{});
+  }
+  for (size_t d = 0; d + 1 < num_checks; d += 2) {
+    add_var(2.3 + 0.005 * static_cast<double>(d), {d, d + 1},
+            (d % 6 == 0) ? std::vector<int>{1} : std::vector<int>{});
+  }
+  for (size_t d = 0; d + 2 < num_checks; d += 5) {
+    add_var(2.1 + 0.002 * static_cast<double>(d), {d, d + 1, d + 2}, {2});
+  }
+
+  const size_t num_vars = priors.size();
+  TannerGraph graph(num_vars, num_checks, priors);
+  for (size_t v = 0; v < num_vars; ++v) {
+    for (size_t c : var_checks[v]) graph.add_edge(v, c);
+  }
+  graph.build();
+
+  std::vector<LLR_INT> posteriors(num_vars, llr_double_to_int(4.0));
+  for (size_t v = 0; v < num_vars; ++v) {
+    posteriors[v] =
+        llr_double_to_int((v % 7 == 0) ? -1.5 : (0.3 + 0.03 * static_cast<double>(v % 31)));
+  }
+  std::vector<uint64_t> dets = {0, 1, 2, 3, 62, 63, 64, 65, 126, 127, 128, 129};
+
+  for (bool early_exit : {false, true}) {
+    for (auto [order, weight] : std::vector<std::pair<size_t, size_t>>{{0, 0}, {10, 2}}) {
+      OsdPostProcessor osd_bp(graph, order, weight, /*osd_truncation_factor=*/1.2f, early_exit,
+                              /*osd_col_truncation=*/true, /*osd_partial_sort=*/true,
+                              /*osd_cluster_decompose=*/false, /*osd_bitpack=*/true);
+      OsdPostProcessor osd_u8(graph, order, weight, /*osd_truncation_factor=*/1.2f, early_exit,
+                              /*osd_col_truncation=*/true, /*osd_partial_sort=*/true,
+                              /*osd_cluster_decompose=*/false, /*osd_bitpack=*/false);
+      std::vector<size_t> errs_bp, errs_u8;
+      size_t isat_bp = 0, isat_u8 = 0, corr_bp = 0, corr_u8 = 0;
+      auto obs_bp = osd_bp.process(BPResult{false, 20}, posteriors, dets, hyperedge_observables,
+                                   &errs_bp, nullptr, 0, &isat_bp, &corr_bp);
+      auto obs_u8 = osd_u8.process(BPResult{false, 20}, posteriors, dets, hyperedge_observables,
+                                   &errs_u8, nullptr, 0, &isat_u8, &corr_u8);
+      EXPECT_EQ(obs_bp, obs_u8);
+      EXPECT_EQ(errs_bp, errs_u8);
+      EXPECT_EQ(isat_bp, isat_u8);
+      EXPECT_EQ(corr_bp, corr_u8);
+    }
+  }
 }
 
 }  // namespace bp

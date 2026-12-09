@@ -93,6 +93,7 @@ struct BPParams {
   bool osd_col_truncation = true;
   bool osd_partial_sort = true;
   bool osd_cluster_decompose = false;
+  bool osd_bitpack = true;
 
   static BPParams Osd(size_t max_iter = DEFAULT_MAX_ITER, int osd_order = DEFAULT_OSD_ORDER,
                       int osd_weight = DEFAULT_OSD_WEIGHT) {

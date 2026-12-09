@@ -78,6 +78,7 @@ struct Args {
   bool osd_col_truncation = true;
   bool osd_partial_sort = true;
   bool osd_cluster_decompose = false;
+  bool osd_bitpack = true;
 
   std::string stats_out_fname;
   std::string sinter_csv_out;
@@ -152,6 +153,7 @@ struct Args {
     params.osd_col_truncation = osd_col_truncation;
     params.osd_partial_sort = osd_partial_sort;
     params.osd_cluster_decompose = osd_cluster_decompose;
+    params.osd_bitpack = osd_bitpack;
 
     if (sample_num_shots > 0) {
       std::mt19937_64 rng(sample_seed);
@@ -478,6 +480,14 @@ int main(int argc, char* argv[]) {
       .help("Disable cluster-decomposed local residual OSD")
       .flag()
       .action([&args](const std::string&) { args.osd_cluster_decompose = false; });
+  program.add_argument("--osd-bitpack")
+      .help("Use bit-packed stim::simd_bits in OSD RREF and combination search (default: enabled)")
+      .flag()
+      .action([&args](const std::string&) { args.osd_bitpack = true; });
+  program.add_argument("--no-osd-bitpack")
+      .help("Disable OSD bit-packing (use unpacked uint8_t vectors for RREF and OSD-CS)")
+      .flag()
+      .action([&args](const std::string&) { args.osd_bitpack = false; });
   program.add_argument("--bp-mode")
       .help("BP execution mode: full or wavefront (default: full)")
       .default_value(std::string("full"))
@@ -690,6 +700,7 @@ int main(int argc, char* argv[]) {
         {"osd_partial_sort", params.osd_partial_sort},
         {"osd_truncation_factor", float_param_for_json(params.osd_truncation_factor)},
         {"osd_cluster_decompose", params.osd_cluster_decompose},
+        {"osd_bitpack", params.osd_bitpack},
         {"osd_order", params.osd_order},
         {"osd_weight", params.osd_weight},
         {"fast", args.fast},

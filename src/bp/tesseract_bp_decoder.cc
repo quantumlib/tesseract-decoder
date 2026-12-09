@@ -232,9 +232,10 @@ tesseract_decoder::common::Symptom TesseractBpDecoder::variable_symptom(size_t v
 
 std::shared_ptr<OsdPostProcessor> TesseractBpDecoder::create_osd_post_processor(
     size_t osd_order, size_t osd_weight) const {
-  return std::make_shared<OsdPostProcessor>(
-      graph_, osd_order, osd_weight, params_.osd_truncation_factor, params_.osd_early_exit,
-      params_.osd_col_truncation, params_.osd_partial_sort, params_.osd_cluster_decompose);
+  return std::make_shared<OsdPostProcessor>(graph_, osd_order, osd_weight,
+                                            params_.osd_truncation_factor, params_.osd_early_exit,
+                                            params_.osd_col_truncation, params_.osd_partial_sort,
+                                            params_.osd_cluster_decompose, params_.osd_bitpack);
 }
 
 std::shared_ptr<OsdPostProcessor> TesseractBpDecoder::create_post_processor() const {

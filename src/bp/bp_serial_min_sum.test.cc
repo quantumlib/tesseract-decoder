@@ -261,6 +261,7 @@ TEST(BpSerialMinSumTest, UnifiedDefaults) {
   EXPECT_TRUE(p.osd_partial_sort);
   EXPECT_FLOAT_EQ(p.osd_truncation_factor, 1.2f);
   EXPECT_FALSE(p.osd_cluster_decompose);
+  EXPECT_TRUE(p.osd_bitpack);
   EXPECT_TRUE(p.use_soft_reweighting);
 
   EXPECT_TRUE(DEFAULT_MULTIPASS);
