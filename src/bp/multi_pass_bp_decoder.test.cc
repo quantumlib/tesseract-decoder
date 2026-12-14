@@ -110,5 +110,33 @@ TEST(MultiPassBpDecoderTest, SplitFlagsFallsBackCleanlyWithoutFlags) {
             legacy_dec.decode_batch({{}, {0}, {1}, {0, 1}}));
 }
 
+TEST(MultiPassBpDecoderTest, SplitFlagsDisambiguatesComplementaryObservableCosets) {
+  // Complementary flag-guarded hooks share the exact same Z_stab symptom {D2, D3} with equal
+  // probability but opposite logical observables (D0 -> no L0, D1 -> L0).
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.001) D0
+        error(0.001) D1
+        error(0.001) D2
+        error(0.001) D3 L0
+        error(0.02) D0 D2 D3
+        error(0.02) D1 D2 D3 L0
+        detector[{"measure_basis":"Z","is_flag":true}] D0
+        detector[{"measure_basis":"Z","is_flag":true}] D1
+        detector[{"measure_basis":"Z","is_flag":false}] D2
+        detector[{"measure_basis":"Z","is_flag":false}] D3
+    )DEM");
+
+  MultiPassBpConfig cfg;
+  cfg.params = BPParams::Osd(20, 10, 2);
+  cfg.split_flags = true;
+  MultiPassBpDecoder decoder(dem, cfg);
+
+  auto batch = decoder.decode_batch({{0, 2, 3}, {1, 2, 3}, {0, 2, 3}});
+  ASSERT_EQ(batch.size(), 3);
+  EXPECT_EQ(batch[0][0], 0);
+  EXPECT_EQ(batch[1][0], 1);
+  EXPECT_EQ(batch[2][0], 0);
+}
+
 }  // namespace
 }  // namespace bp

@@ -40,7 +40,9 @@ struct FlagClassification {
 
 struct DisjointReweightTransfer {
   std::vector<uint32_t> source_global_detectors;
+  std::vector<uint32_t> source_observables;
   std::vector<uint32_t> target_global_detectors;
+  std::vector<uint32_t> target_observables;
   double conditional_probability = 0.0;
 };
 

@@ -247,12 +247,19 @@ void MultiPassBpDecoder::initialize_disjoint_k(const stim::DetectorErrorModel& d
 
   component_decoders_.clear();
   component_decoders_.resize(k);
-  std::vector<std::map<std::vector<uint32_t>, std::pair<size_t, LLR_INT>>> dets_to_var(k);
+  // prepare_disjoint_component_dem already merged identical (dets, obs) mechanisms while
+  // preserving distinct observable cosets sharing the same detector symptom. Disable pure-detector
+  // duplicate merging inside the component BP decoder so flag transfers unlock the exact coset.
+  BPParams comp_params = params;
+  comp_params.bp_merge_duplicates = false;
+
+  using SymptomKey = std::pair<std::vector<uint32_t>, std::vector<uint32_t>>;
+  std::vector<std::map<SymptomKey, std::pair<size_t, LLR_INT>>> symptom_to_var(k);
   for (size_t c = 0; c < k; ++c) {
     auto& comp_dec = component_decoders_[c];
     comp_dec.assignment_label = prepared.assignment_labels[c];
     comp_dec.active_detector_count = local_to_global_det_[c].size();
-    comp_dec.decoder = std::make_unique<TesseractBpDecoder>(prepared.component_dems[c], params);
+    comp_dec.decoder = std::make_unique<TesseractBpDecoder>(prepared.component_dems[c], comp_params);
     comp_dec.post_processor = comp_dec.decoder->create_post_processor();
     comp_dec.affects_observable =
         prepared.affects_observable[c] && (comp_dec.decoder->num_observables() > 0);
@@ -266,8 +273,12 @@ void MultiPassBpDecoder::initialize_disjoint_k(const stim::DetectorErrorModel& d
           global_dets.push_back(local_to_global_det_[c][local_d]);
         }
         std::sort(global_dets.begin(), global_dets.end());
+        std::vector<uint32_t> obs;
+        obs.reserve(sym.observables.size());
+        for (int o : sym.observables) obs.push_back(static_cast<uint32_t>(o));
+        std::sort(obs.begin(), obs.end());
         LLR_INT prior = comp_dec.decoder->graph().priors[v];
-        dets_to_var[c][std::move(global_dets)] = {v, prior};
+        symptom_to_var[c][{std::move(global_dets), std::move(obs)}] = {v, prior};
       }
     }
   }
@@ -277,10 +288,12 @@ void MultiPassBpDecoder::initialize_disjoint_k(const stim::DetectorErrorModel& d
       const size_t s = edge.source_component;
       const size_t t = edge.target_component;
       for (const auto& tr : edge.transfers) {
-        auto it_src = dets_to_var[s].find(tr.source_global_detectors);
-        if (it_src == dets_to_var[s].end()) continue;
-        auto it_tgt = dets_to_var[t].find(tr.target_global_detectors);
-        if (it_tgt == dets_to_var[t].end()) continue;
+        auto it_src =
+            symptom_to_var[s].find({tr.source_global_detectors, tr.source_observables});
+        if (it_src == symptom_to_var[s].end()) continue;
+        auto it_tgt =
+            symptom_to_var[t].find({tr.target_global_detectors, tr.target_observables});
+        if (it_tgt == symptom_to_var[t].end()) continue;
         LLR_INT reweight_llr = prob_double_to_llr_int(std::min(tr.conditional_probability, 0.499));
         if (reweight_llr < it_tgt->second.second) {
           auto& rules_vec = component_decoders_[s].reweight_rules[it_src->second.first];

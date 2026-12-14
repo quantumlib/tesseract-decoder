@@ -452,5 +452,29 @@ TEST(MultiPassTesseractDecoderTest, SplitFlagsThreeComponentTwoSidedConditioning
   EXPECT_EQ(decoder.decode_result({2, 3}).predictions, std::vector<int>({0}));
 }
 
+TEST(MultiPassTesseractDecoderTest, SplitFlagsDisambiguatesComplementaryObservableCosets) {
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.001) D0
+        error(0.001) D1
+        error(0.001) D2
+        error(0.001) D3 L0
+        error(0.02) D0 D2 D3
+        error(0.02) D1 D2 D3 L0
+        detector[{"measure_basis":"Z","is_flag":true}] D0
+        detector[{"measure_basis":"Z","is_flag":true}] D1
+        detector[{"measure_basis":"Z","is_flag":false}] D2
+        detector[{"measure_basis":"Z","is_flag":false}] D3
+    )DEM");
+
+  MultiPassTesseractConfig cfg;
+  cfg.component_config.dem = dem;
+  cfg.split_flags = true;
+  MultiPassTesseractDecoder decoder(cfg);
+
+  EXPECT_TRUE(decoder.decode_result({0, 2, 3}).predictions.empty());
+  EXPECT_EQ(decoder.decode_result({1, 2, 3}).predictions, std::vector<int>({0}));
+  EXPECT_TRUE(decoder.decode_result({0, 2, 3}).predictions.empty());
+}
+
 }  // namespace
 }  // namespace tesseract_decoder

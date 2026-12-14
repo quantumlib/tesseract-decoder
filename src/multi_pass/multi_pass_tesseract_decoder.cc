@@ -245,7 +245,8 @@ void MultiPassTesseractDecoder::initialize_disjoint_k(const stim::DetectorErrorM
     component_decoders[global_det_to_comp_id[d]].active_detector_count++;
   }
 
-  std::vector<std::map<std::vector<uint32_t>, std::pair<size_t, double>>> dets_to_error(k);
+  using SymptomKey = std::pair<std::vector<uint32_t>, std::vector<uint32_t>>;
+  std::vector<std::map<SymptomKey, std::pair<size_t, double>>> symptom_to_error(k);
   for (size_t c = 0; c < k; ++c) {
     auto& comp_dec = component_decoders[c];
     comp_dec.assignment_label = prepared.assignment_labels[c];
@@ -259,7 +260,9 @@ void MultiPassTesseractDecoder::initialize_disjoint_k(const stim::DetectorErrorM
       if (num_passes >= 2) {
         std::vector<uint32_t> dets(sym.detectors.begin(), sym.detectors.end());
         std::sort(dets.begin(), dets.end());
-        dets_to_error[c][std::move(dets)] = {
+        std::vector<uint32_t> obs(sym.observables.begin(), sym.observables.end());
+        std::sort(obs.begin(), obs.end());
+        symptom_to_error[c][{std::move(dets), std::move(obs)}] = {
             comp_dec.decoder->dem_error_index(err_idx),
             comp_dec.decoder->error_probability(err_idx)};
       }
@@ -272,10 +275,12 @@ void MultiPassTesseractDecoder::initialize_disjoint_k(const stim::DetectorErrorM
       const size_t s = edge.source_component;
       const size_t t = edge.target_component;
       for (const auto& tr : edge.transfers) {
-        auto it_src = dets_to_error[s].find(tr.source_global_detectors);
-        if (it_src == dets_to_error[s].end()) continue;
-        auto it_tgt = dets_to_error[t].find(tr.target_global_detectors);
-        if (it_tgt == dets_to_error[t].end()) continue;
+        auto it_src =
+            symptom_to_error[s].find({tr.source_global_detectors, tr.source_observables});
+        if (it_src == symptom_to_error[s].end()) continue;
+        auto it_tgt =
+            symptom_to_error[t].find({tr.target_global_detectors, tr.target_observables});
+        if (it_tgt == symptom_to_error[t].end()) continue;
         component_decoders[s].reweight_rules[it_src->second.first].push_back(
             {t, it_tgt->second.first, tr.conditional_probability, it_tgt->second.second});
       }

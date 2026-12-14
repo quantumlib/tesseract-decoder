@@ -597,8 +597,11 @@ DisjointComponentDem prepare_disjoint_component_dem(
     }
   }
 
-  // Project each component's sub-DEM with universal two-sided flag conditioning.
-  std::vector<std::map<std::vector<uint32_t>, double>> base_probs(num_components);
+  // Project each component's sub-DEM with universal two-sided flag conditioning,
+  // keying by (global_detectors, owned_observables) so distinct observable cosets
+  // sharing a stabilizer symptom remain disambiguated by upstream flags.
+  using SymptomKey = std::pair<std::vector<uint32_t>, std::vector<uint32_t>>;
+  std::vector<std::map<SymptomKey, double>> base_probs(num_components);
   for (size_t c = 0; c < num_components; ++c) {
     std::vector<uint8_t> preceding_flag_det(num_detectors, 0);
     if (!result.is_flag[c]) {
@@ -609,11 +612,10 @@ DisjointComponentDem prepare_disjoint_component_dem(
     }
     const auto& owned_obs = owned_obs_by_label[ordered_labels[c]];
 
-    using CosetMap = std::map<std::vector<uint32_t>, double>;
-    std::map<std::vector<uint32_t>, CosetMap> base_bucket;
-    std::map<std::vector<uint32_t>, CosetMap> cond_bucket;
-    std::vector<std::vector<uint32_t>> seen_order;
-    std::set<std::vector<uint32_t>> seen_set;
+    std::map<SymptomKey, double> base_bucket;
+    std::map<SymptomKey, double> cond_bucket;
+    std::vector<SymptomKey> seen_order;
+    std::set<SymptomKey> seen_set;
 
     for (const auto& e : errors) {
       std::vector<uint32_t> proj_global;
@@ -626,7 +628,6 @@ DisjointComponentDem prepare_disjoint_component_dem(
         }
       }
       if (proj_global.empty()) continue;
-      if (seen_set.insert(proj_global).second) seen_order.push_back(proj_global);
 
       std::vector<uint32_t> proj_obs;
       if (!owned_obs.empty()) {
@@ -634,44 +635,30 @@ DisjointComponentDem prepare_disjoint_component_dem(
           if (owned_obs.count(o)) proj_obs.push_back(o);
         }
       }
+      SymptomKey key{std::move(proj_global), std::move(proj_obs)};
+      if (seen_set.insert(key).second) seen_order.push_back(key);
+
       auto& bucket = touches_flag ? cond_bucket : base_bucket;
-      double& slot = bucket[proj_global][proj_obs];
+      double& slot = bucket[key];
       slot = prob_xor_disjoint(slot, e.p);
     }
 
     stim::DetectorErrorModel& out_dem = result.component_dems[c];
     for (const auto& key : seen_order) {
       double emitted_p = suppressed_prob;
-      const CosetMap* cosets = nullptr;
       auto it_base = base_bucket.find(key);
       if (it_base != base_bucket.end()) {
-        cosets = &it_base->second;
-        double total = 0.0;
-        for (const auto& [obs_vec, cp] : *cosets) total = prob_xor_disjoint(total, cp);
-        emitted_p = clamp_projected_prob(total);
-      } else {
-        cosets = &cond_bucket.at(key);
-      }
-
-      const std::vector<uint32_t>* best_obs = nullptr;
-      double best_p = -1.0;
-      for (const auto& [obs_vec, cp] : *cosets) {
-        if (cp > best_p) {
-          best_p = cp;
-          best_obs = &obs_vec;
-        }
+        emitted_p = clamp_projected_prob(it_base->second);
       }
 
       std::vector<stim::DemTarget> targets;
-      targets.reserve(key.size() + (best_obs ? best_obs->size() : 0));
-      for (uint32_t g : key) {
+      targets.reserve(key.first.size() + key.second.size());
+      for (uint32_t g : key.first) {
         uint32_t id = compact_local_ids ? global_to_local[g] : g;
         targets.push_back(stim::DemTarget::relative_detector_id(id));
       }
-      if (best_obs) {
-        for (uint32_t o : *best_obs) {
-          targets.push_back(stim::DemTarget::observable_id(o));
-        }
+      for (uint32_t o : key.second) {
+        targets.push_back(stim::DemTarget::observable_id(o));
       }
       out_dem.append_error_instruction(emitted_p, targets, "");
       base_probs[c][key] = emitted_p;
@@ -694,7 +681,9 @@ DisjointComponentDem prepare_disjoint_component_dem(
 
   // Precompute exact forward conditional-probability transfers (s < t).
   for (size_t s = 0; s < num_components; ++s) {
+    const auto& src_owned_obs = owned_obs_by_label[ordered_labels[s]];
     for (size_t t = s + 1; t < num_components; ++t) {
+      const auto& tgt_owned_obs = owned_obs_by_label[ordered_labels[t]];
       // Non-flag -> non-flag edges exclude mechanisms touching flags preceding t
       // so only flag passes can unlock flag-guarded hook errors in t.
       std::vector<uint8_t> exclude_det(num_detectors, 0);
@@ -705,7 +694,7 @@ DisjointComponentDem prepare_disjoint_component_dem(
         }
       }
 
-      std::map<std::pair<std::vector<uint32_t>, std::vector<uint32_t>>, double> joint;
+      std::map<std::pair<SymptomKey, SymptomKey>, double> joint;
       for (const auto& e : errors) {
         std::vector<uint32_t> src_dets;
         std::vector<uint32_t> tgt_dets;
@@ -723,7 +712,22 @@ DisjointComponentDem prepare_disjoint_component_dem(
           }
         }
         if (excluded || src_dets.empty() || tgt_dets.empty()) continue;
-        double& jp = joint[{std::move(src_dets), std::move(tgt_dets)}];
+
+        std::vector<uint32_t> src_obs;
+        if (!src_owned_obs.empty()) {
+          for (uint32_t o : e.obs) {
+            if (src_owned_obs.count(o)) src_obs.push_back(o);
+          }
+        }
+        std::vector<uint32_t> tgt_obs;
+        if (!tgt_owned_obs.empty()) {
+          for (uint32_t o : e.obs) {
+            if (tgt_owned_obs.count(o)) tgt_obs.push_back(o);
+          }
+        }
+        SymptomKey src_key{std::move(src_dets), std::move(src_obs)};
+        SymptomKey tgt_key{std::move(tgt_dets), std::move(tgt_obs)};
+        double& jp = joint[{std::move(src_key), std::move(tgt_key)}];
         jp = prob_xor_disjoint(jp, e.p);
       }
 
@@ -737,7 +741,8 @@ DisjointComponentDem prepare_disjoint_component_dem(
         if (it_tgt == base_probs[t].end()) continue;
         double p_cond = std::min(kMaxConditionalProb, p_joint / it_src->second);
         if (p_cond > it_tgt->second) {
-          edge.transfers.push_back({st_pair.first, st_pair.second, p_cond});
+          edge.transfers.push_back({st_pair.first.first, st_pair.first.second,
+                                    st_pair.second.first, st_pair.second.second, p_cond});
         }
       }
       if (!edge.transfers.empty()) {
