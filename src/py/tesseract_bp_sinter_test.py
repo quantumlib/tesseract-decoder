@@ -138,7 +138,7 @@ def test_bp_params_unified_defaults():
     _assert_unified_defaults(bp.BPParams())
     _assert_unified_defaults(bp.BPParams.Osd())
     assert bp.BPParams.Osd() == bp.BPParams()
-    assert bp.DEFAULT_MULTIPASS
+    assert not bp.DEFAULT_MULTIPASS
     assert bp.DEFAULT_NUM_PASSES == 2
     assert bp.DEFAULT_OSD_ORDER == 10
     assert bp.DEFAULT_OSD_WEIGHT == 2
@@ -189,9 +189,9 @@ def test_bp_params_explicit_overrides_round_trip():
         assert p.bp_reweight_mode == mode
 
 
-def test_sinter_decoder_default_is_multipass_bposd():
+def test_sinter_decoder_default_is_single_pass_bposd():
     factory = bp_sinter_compat.TesseractBpSinterDecoder()
-    assert factory.use_multipass
+    assert not factory.use_multipass
     assert factory.use_osd
     assert factory.num_passes == 2
     assert factory.osd_order is None

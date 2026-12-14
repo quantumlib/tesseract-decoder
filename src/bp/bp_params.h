@@ -46,7 +46,7 @@ constexpr float DEFAULT_OSD_TRUNCATION_FACTOR = 1.2f;
 
 // Multi-pass defaults live here (rather than in multi_pass_bp_decoder.h) so the CLI, the C++
 // MultiPassBpConfig, and the Python/Sinter bindings all share one source of truth.
-constexpr bool DEFAULT_MULTIPASS = true;
+constexpr bool DEFAULT_MULTIPASS = false;
 constexpr size_t DEFAULT_NUM_PASSES = 2;
 
 enum class BpMode {

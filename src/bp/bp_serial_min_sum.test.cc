@@ -264,7 +264,7 @@ TEST(BpSerialMinSumTest, UnifiedDefaults) {
   EXPECT_TRUE(p.osd_bitpack);
   EXPECT_TRUE(p.use_soft_reweighting);
 
-  EXPECT_TRUE(DEFAULT_MULTIPASS);
+  EXPECT_FALSE(DEFAULT_MULTIPASS);
   EXPECT_EQ(DEFAULT_NUM_PASSES, 2);
   MultiPassBpConfig mp;
   EXPECT_EQ(mp.num_passes, 2);

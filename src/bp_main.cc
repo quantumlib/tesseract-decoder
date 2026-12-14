@@ -333,11 +333,11 @@ int main(int argc, char* argv[]) {
       .flag()
       .action([&args](const std::string&) { args.bp_compaction = false; });
   program.add_argument("--multipass")
-      .help("Enable Multi-Pass Shattered BP decoding (default: enabled)")
+      .help("Enable Multi-Pass Shattered BP decoding (default: disabled)")
       .flag()
       .action([&args](const std::string&) { args.multipass = true; });
   program.add_argument("--no-multipass")
-      .help("Disable Multi-Pass Shattered BP decoding (use monolithic Tanner graph)")
+      .help("Disable Multi-Pass Shattered BP decoding (use monolithic Tanner graph, default)")
       .flag()
       .action([&args](const std::string&) { args.multipass = false; });
   program.add_argument("--bp-merge-duplicates")

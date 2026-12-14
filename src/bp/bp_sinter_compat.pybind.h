@@ -83,8 +83,9 @@ struct TesseractBpSinterCompiledDecoder {
   }
 };
 
-// Sinter decoder factory. A default-constructed instance runs Multi-Pass BP-OSD with the unified
-// BPParams defaults. osd_order / osd_weight left unset fall back to params.osd_order /
+// Sinter decoder factory. A default-constructed instance runs single-pass BP-OSD with the unified
+// BPParams defaults (matching Tesseract's default; opt into multi-pass via use_multipass=True or
+// MultiPassBpOsd()). osd_order / osd_weight left unset fall back to params.osd_order /
 // params.osd_weight. OSD is disabled when use_osd is false or the effective osd_order is negative.
 struct TesseractBpSinterDecoder {
   BPParams params;
