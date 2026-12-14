@@ -14,13 +14,17 @@
 
 #include "tesseract.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numeric>
 #include <queue>
+#include <random>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -543,6 +547,88 @@ TEST(TesseractSparsifyTest, HighDegreeErrorRemoved) {
 
     std::vector<size_t> expected = {4};
     EXPECT_EQ(dec.predicted_errors_buffer, expected);
+  }
+}
+
+// Reference for `sparse_d2e`: `d2e[d]` filtered to the mandatory errors and the
+// `sparsify_reactivate_limit` optional errors that overlap the shot most, ordered by overlap
+// (descending), degree, likelihood cost and error index.
+std::vector<std::vector<int>> reference_sparse_d2e(const TesseractDecoder& dec,
+                                                   const std::vector<uint64_t>& detections,
+                                                   std::vector<uint8_t>* active_out = nullptr) {
+  std::vector<uint8_t> fired(dec.num_detectors, 0);
+  for (uint64_t d : detections) fired[d] = 1;
+  std::vector<uint8_t> active(dec.num_errors, 0);
+  for (int ei : dec.sparsify_mandatory_errors) active[ei] = 1;
+  std::vector<std::tuple<int, int, double, int>> candidates;
+  for (int ei : dec.sparsify_optional_errors) {
+    int overlap = 0;
+    for (int d : dec.errors[ei].symptom.detectors) overlap += fired[d];
+    if (overlap > 0) {
+      candidates.emplace_back(-overlap, static_cast<int>(dec.errors[ei].symptom.detectors.size()),
+                              dec.errors[ei].likelihood_cost, ei);
+    }
+  }
+  std::sort(candidates.begin(), candidates.end());
+  size_t limit =
+      std::min(static_cast<size_t>(dec.config.sparsify_reactivate_limit), candidates.size());
+  for (size_t i = 0; i < limit; ++i) active[std::get<3>(candidates[i])] = 1;
+  std::vector<std::vector<int>> result(dec.num_detectors);
+  for (size_t d = 0; d < dec.num_detectors; ++d) {
+    for (int ei : dec.d2e[d]) {
+      if (active[ei]) result[d].push_back(ei);
+    }
+  }
+  if (active_out != nullptr) *active_out = active;
+  return result;
+}
+
+TEST(TesseractSparsifyTest, SparseD2eMatchesReferenceAcrossShotsAndProbabilityUpdates) {
+  std::mt19937 rng(test_data_seed);
+  constexpr int num_detectors = 30;
+  std::string dem_str;
+  for (int i = 0; i < 300; ++i) {
+    int degree = 1 + static_cast<int>(rng() % 6);
+    std::vector<int> dets(num_detectors);
+    std::iota(dets.begin(), dets.end(), 0);
+    std::shuffle(dets.begin(), dets.end(), rng);
+    dem_str += "error(" + std::to_string(0.001 + 0.01 * (rng() % 20)) + ")";
+    for (int k = 0; k < degree; ++k) dem_str += " D" + std::to_string(dets[k]);
+    dem_str += "\n";
+  }
+  stim::DetectorErrorModel dem(dem_str.c_str());
+
+  for (int reactivate_limit : {0, 3, 1000}) {
+    TesseractConfig cfg;
+    cfg.dem = dem;
+    cfg.pqlimit = 200;
+    cfg.sparsify_errors = true;
+    cfg.sparsify_base_degree = 2;
+    cfg.sparsify_max_degree = 4;
+    cfg.sparsify_reactivate_limit = reactivate_limit;
+    TesseractDecoder dec(cfg);
+    for (int shot = 0; shot < 100; ++shot) {
+      std::vector<uint64_t> detections;
+      for (uint64_t d = 0; d < num_detectors; ++d) {
+        if (rng() % 8 == 0) detections.push_back(d);
+      }
+      if (detections.empty()) detections.push_back(rng() % num_detectors);
+      if (shot % 10 == 9) {
+        // Probability updates re-sort d2e for one decode and restore it afterwards.
+        std::vector<ErrorProbabilityUpdate> updates = {{static_cast<size_t>(rng() % 300), 0.2}};
+        TesseractDecoder fresh(cfg);
+        ASSERT_EQ(dec.decode_result(detections, updates).predicted_errors,
+                  fresh.decode_result(detections, updates).predicted_errors);
+        ASSERT_EQ(dec.sparse_d2e, fresh.sparse_d2e);
+        continue;
+      }
+      dec.decode_to_errors(detections);
+      std::vector<uint8_t> expected_active;
+      ASSERT_EQ(dec.sparse_d2e, reference_sparse_d2e(dec, detections, &expected_active))
+          << "reactivate_limit=" << reactivate_limit << " shot=" << shot;
+      ASSERT_EQ(dec.sparse_error_active, expected_active)
+          << "reactivate_limit=" << reactivate_limit << " shot=" << shot;
+    }
   }
 }
 

@@ -82,6 +82,8 @@ struct DetectorCostTuple {
 struct ErrorCost {
   double likelihood_cost;
   double min_cost;
+  // Number of detectors of the error, stored here so that get_detcost reads one array.
+  size_t num_detectors;
 };
 
 struct ErrorProbabilityUpdate {
@@ -166,6 +168,23 @@ struct TesseractDecoder : public Decoder {
                                        const std::vector<std::vector<int>>& active_d2e) const;
 
  private:
+  // State of build_sparse_d2e, reused across shots. Once built, `sparse_d2e[d]` equals `d2e[d]`
+  // filtered by `sparse_error_active`. Mandatory errors stay active, so between shots only the
+  // lists of detectors of reactivated optional errors differ from `sparse_mandatory_d2e`.
+  std::vector<uint8_t> sparsify_is_optional;
+  std::vector<std::vector<int>> sparse_mandatory_d2e;
+  std::vector<std::vector<int>> sparse_reactivated_by_detector;
+  std::vector<int> sparse_overlap;
+  std::vector<int> sparse_overlap_counts;
+  std::vector<int> sparse_touched_errors;
+  std::vector<int> sparse_threshold_errors;
+  std::vector<int> sparse_activated_errors;
+  std::vector<int> sparse_dirty_detectors;
+  std::vector<uint8_t> sparse_detector_fired;
+  bool sparse_d2e_needs_full_rebuild = true;
+
+  void reactivate_sparse_error(int ei);
+
   struct ErrorProbabilityRollback {
     std::vector<std::pair<size_t, double>> previous_likelihood_costs;
     std::vector<size_t> modified_error_indices;

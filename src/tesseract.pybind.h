@@ -601,6 +601,96 @@ void add_tesseract_module(py::module& root) {
             that shot specifies which logical observables are flipped. The shape is
             (num_shots, num_observables).
     )pbdoc")
+      .def(
+          "decode_batch_to_error_counts",
+          [](TesseractDecoder& self, const py::array& syndromes, bool bit_packed) {
+            if (syndromes.ndim() != 2) {
+              throw std::invalid_argument("Input syndromes must be a 2D NumPy array.");
+            }
+            size_t row_size = syndromes.shape(1);
+            size_t expected_row_size =
+                bit_packed ? (self.num_detectors + 7) / 8 : self.num_detectors;
+            if (row_size != expected_row_size) {
+              throw std::invalid_argument("Each syndrome row must have " +
+                                          std::to_string(expected_row_size) +
+                                          (bit_packed ? " bytes" : " entries") + " for " +
+                                          std::to_string(self.num_detectors) + " detectors, got " +
+                                          std::to_string(row_size) + ".");
+            }
+
+            py::array_t<int64_t> error_counts(
+                static_cast<py::ssize_t>(self.dem_error_to_error.size()));
+            int64_t* counts = error_counts.mutable_data();
+            std::fill(counts, counts + error_counts.size(), 0);
+            int64_t num_low_confidence = 0;
+
+            // Decodes every row; `fired(row, j)` reports whether detector `j` fired. Called
+            // without the GIL, so it must not use the Python C API.
+            auto count_errors = [&](size_t num_shots, auto fired) {
+              std::vector<uint64_t> detections;
+              for (size_t i = 0; i < num_shots; ++i) {
+                detections.clear();
+                for (size_t d = 0; d < self.num_detectors; ++d) {
+                  if (fired(i, d)) {
+                    detections.push_back(d);
+                  }
+                }
+                self.decode_to_errors(detections);
+                if (self.low_confidence_flag) {
+                  ++num_low_confidence;
+                  continue;
+                }
+                for (size_t dem_error_index : self.predicted_errors_buffer) {
+                  ++counts[dem_error_index];
+                }
+              }
+            };
+
+            // Converting (if needed) and taking unchecked views happens with the GIL held; the
+            // converted arrays stay alive until the end of the scope.
+            if (bit_packed) {
+              auto packed = py::array_t<uint8_t>(syndromes);
+              auto rows = packed.unchecked<2>();
+              py::gil_scoped_release release;
+              count_errors(rows.shape(0),
+                           [&](size_t i, size_t d) { return (rows(i, d / 8) >> (d % 8)) & 1; });
+            } else {
+              auto unpacked = py::array_t<bool>(syndromes);
+              auto rows = unpacked.unchecked<2>();
+              py::gil_scoped_release release;
+              count_errors(rows.shape(0), [&](size_t i, size_t d) { return rows(i, d); });
+            }
+            return py::make_tuple(error_counts, num_low_confidence);
+          },
+          py::arg("syndromes"), py::arg("bit_packed") = false,
+          R"pbdoc(
+        Decodes a batch of shots and counts how often each error is predicted.
+
+        This is equivalent to calling `decode_to_errors` on every shot and counting
+        the predicted errors of the shots that are not low confidence, but runs the
+        loop in C++ without holding the GIL. A single decoder must not be used from
+        several threads at once; use one decoder per thread.
+
+        Parameters
+        ----------
+        syndromes : np.ndarray
+            Detection events of the shots. With `bit_packed=False`, a 2D array of
+            booleans of shape (num_shots, num_detectors). With `bit_packed=True`, a
+            2D uint8 array of shape (num_shots, ceil(num_detectors / 8)) with
+            little-endian bit order within each byte, as produced by
+            `stim.CompiledDetectorSampler.sample(bit_packed=True)`. Bits beyond
+            num_detectors are ignored.
+        bit_packed : bool
+            Whether `syndromes` is bit-packed.
+
+        Returns
+        -------
+        tuple[np.ndarray, int]
+            `(error_counts, num_low_confidence)`. `error_counts` is an int64 array
+            with one entry per error of the flattened DEM: the number of shots,
+            excluding low-confidence shots, in which the decoder predicts that
+            error. `num_low_confidence` is the number of low-confidence shots.
+    )pbdoc")
       .def_readwrite("config", &TesseractDecoder::config,
                      "The configuration used to create this decoder.")
       .def_readwrite("low_confidence_flag", &TesseractDecoder::low_confidence_flag,

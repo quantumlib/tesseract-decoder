@@ -595,5 +595,85 @@ def test_decoder_compilation_validation():
         config.compile_decoder()
 
 
+@pytest.mark.parametrize("bit_packed", [False, True])
+def test_decode_batch_to_error_counts_matches_decode_to_errors(bit_packed):
+    circuit = stim.Circuit.generated(
+        "color_code:memory_xyz",
+        distance=3,
+        rounds=3,
+        after_clifford_depolarization=0.05,
+    )
+    dem = circuit.detector_error_model(decompose_errors=False)
+    decoder = tesseract_decoder.tesseract.TesseractConfig(
+        dem, merge_errors=False, pqlimit=50, sparsify_errors=True, sparsify_base_degree=2
+    ).compile_decoder()
+    syndromes = circuit.compile_detector_sampler(seed=0).sample(shots=300)
+
+    expected_counts = np.zeros(dem.num_errors, dtype=np.int64)
+    expected_num_low_confidence = 0
+    for syndrome in syndromes:
+        errors = decoder.decode_to_errors(syndrome)
+        if decoder.low_confidence_flag:
+            expected_num_low_confidence += 1
+        else:
+            np.add.at(expected_counts, errors, 1)
+
+    if bit_packed:
+        batch_input = np.packbits(syndromes, axis=1, bitorder="little")
+        # Bits beyond num_detectors are ignored.
+        batch_input[:, -1] |= np.uint8((0xFF << (dem.num_detectors % 8)) & 0xFF)
+    else:
+        # Non-contiguous input.
+        batch_input = np.repeat(syndromes, 2, axis=0)[::2]
+    counts, num_low_confidence = decoder.decode_batch_to_error_counts(
+        batch_input, bit_packed=bit_packed
+    )
+    assert counts.dtype == np.int64
+    np.testing.assert_array_equal(counts, expected_counts)
+    assert num_low_confidence == expected_num_low_confidence
+    assert expected_counts.sum() > 0
+    assert expected_num_low_confidence > 0
+
+
+def test_decode_batch_to_error_counts_validates_shape():
+    decoder = tesseract_decoder.tesseract.TesseractConfig(
+        _DETECTOR_ERROR_MODEL
+    ).compile_decoder()
+    with pytest.raises(ValueError, match="2D"):
+        decoder.decode_batch_to_error_counts(np.zeros(2, dtype=bool))
+    with pytest.raises(ValueError, match="2 entries"):
+        decoder.decode_batch_to_error_counts(np.zeros((1, 3), dtype=bool))
+    with pytest.raises(ValueError, match="1 bytes"):
+        decoder.decode_batch_to_error_counts(np.zeros((1, 2), dtype=np.uint8), bit_packed=True)
+
+
+def test_decode_batch_to_error_counts_with_merged_errors_and_no_shots():
+    dem = stim.DetectorErrorModel("""
+        error(0.1) D0
+        error(0.2) D0
+        repeat 2 {
+            error(0.1) D0 D1
+            shift_detectors 1
+        }
+        error(0.1) D1
+    """)
+    decoder = tesseract_decoder.tesseract.TesseractConfig(dem).compile_decoder()
+    counts, num_low_confidence = decoder.decode_batch_to_error_counts(
+        np.array([[True, False, False, False], [False, True, True, True]])
+    )
+    assert counts.shape == (dem.flattened().num_errors,)
+    expected = np.zeros(dem.flattened().num_errors, dtype=np.int64)
+    for syndrome in [[True, False, False, False], [False, True, True, True]]:
+        np.add.at(expected, decoder.decode_to_errors(np.array(syndrome)), 1)
+    np.testing.assert_array_equal(counts, expected)
+    assert num_low_confidence == 0
+
+    counts, num_low_confidence = decoder.decode_batch_to_error_counts(
+        np.zeros((0, 1), dtype=np.uint8), bit_packed=True
+    )
+    np.testing.assert_array_equal(counts, np.zeros(dem.flattened().num_errors, dtype=np.int64))
+    assert num_low_confidence == 0
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
