@@ -14,7 +14,7 @@
 
 """Sinter integration for Tesseract's two-component multi-pass decoder."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from numbers import Integral
 
 import sinter
@@ -30,6 +30,75 @@ from _tesseract_py_util.detector_basis import (
 
 
 LegacyDetectorClassifier = Callable[[int, Sequence[float], str], int]
+DisjointComponentClassifier = Callable[[int, Sequence[float], str], Hashable]
+
+
+def classify_disjoint_components(
+    dem: stim.DetectorErrorModel,
+    classifier: DisjointComponentClassifier | Sequence[Hashable],
+    *,
+    component_order: Sequence[Hashable] | None = None,
+    flag_components: Iterable[Hashable] | None = None,
+) -> tuple[list[int], list[int], list[int]]:
+    """Classifies every detector in ``dem`` into integer labels for K-component multi-pass.
+
+    Accepts either a callable ``(det_id, coords, tag) -> label`` or an explicit
+    sequence of labels of length ``dem.num_detectors``. Labels may be any
+    hashable values (such as strings or ``(basis, is_flag)`` tuples); if all
+    labels are nonnegative integers they are preserved directly.
+
+    Returns ``(detector_components, normalized_order, normalized_flags)``.
+    """
+    flattened = dem.flattened()
+    num_dets = flattened.num_detectors
+    coords: list[tuple[float, ...]] = [()] * num_dets
+    tags: list[str] = [""] * num_dets
+    for inst in flattened:
+        if inst.type == "detector":
+            c = tuple(inst.args_copy())
+            for t in inst.targets_copy():
+                coords[t.val] = c
+                tags[t.val] = inst.tag
+
+    if callable(classifier):
+        raw = [classifier(d, coords[d], tags[d]) for d in range(num_dets)]
+    else:
+        raw = list(classifier)
+        if len(raw) != num_dets:
+            raise ValueError(
+                f"classifier sequence has length {len(raw)}, expected {num_dets}."
+            )
+
+    all_nonneg_int = all(
+        not isinstance(v, bool) and isinstance(v, Integral) and int(v) >= 0 for v in raw
+    )
+    label_to_id: dict[Hashable, int] = {}
+    det_comps: list[int] = []
+    for v in raw:
+        if all_nonneg_int:
+            iv = int(v)
+            label_to_id[v] = iv
+            det_comps.append(iv)
+        else:
+            if v not in label_to_id:
+                label_to_id[v] = len(label_to_id)
+            det_comps.append(label_to_id[v])
+
+    def _map_seq(seq: Iterable[Hashable] | None, name: str) -> list[int]:
+        if seq is None:
+            return []
+        out: list[int] = []
+        for item in seq:
+            if item not in label_to_id:
+                raise ValueError(f"{name} contains unknown component label {item!r}.")
+            out.append(label_to_id[item])
+        return out
+
+    return (
+        det_comps,
+        _map_seq(component_order, "component_order"),
+        _map_seq(flag_components, "flag_components"),
+    )
 
 
 class MultiPassSinterDecoder(sinter.Decoder):
@@ -60,6 +129,11 @@ class MultiPassSinterDecoder(sinter.Decoder):
         strategy=_core.SchedulingStrategy.Causal,
         *,
         detector_classifier: LegacyDetectorClassifier | None = None,
+        split_flags: bool = False,
+        component_classifier: DisjointComponentClassifier | None = None,
+        component_order: Sequence[Hashable] | None = None,
+        flag_components: Iterable[Hashable] | None = None,
+        suppressed_prob: float = 1e-6,
         det_beam: int = 5,
         beam_climbing: bool = False,
         no_revisit_dets: bool = True,
@@ -83,6 +157,13 @@ class MultiPassSinterDecoder(sinter.Decoder):
             raise ValueError(
                 "Specify at most one of detector_basis_classifier and detector_classifier."
             )
+        if component_classifier is not None and (
+            detector_basis_classifier is not None or detector_classifier is not None
+        ):
+            raise ValueError(
+                "component_classifier cannot be combined with detector_basis_classifier or "
+                "detector_classifier."
+            )
         if strategy not in (
             _core.SchedulingStrategy.Static,
             _core.SchedulingStrategy.Causal,
@@ -96,6 +177,11 @@ class MultiPassSinterDecoder(sinter.Decoder):
             else automatic_detector_basis_classifier
         )
         self._legacy_detector_classifier = detector_classifier
+        self.split_flags = split_flags
+        self.component_classifier = component_classifier
+        self.component_order = list(component_order) if component_order is not None else None
+        self.flag_components = list(flag_components) if flag_components is not None else None
+        self.suppressed_prob = suppressed_prob
         self.strategy = strategy
 
         self.det_beam = det_beam
@@ -208,7 +294,30 @@ class MultiPassSinterDecoder(sinter.Decoder):
     def compile_decoder_for_dem(
         self, *, dem: stim.DetectorErrorModel
     ) -> sinter.CompiledDecoder:
-        detector_components = self._classify_detector_components(dem)
+        component_order: list[int] = []
+        flag_components: list[int] = []
+        if self.component_classifier is not None:
+            detector_components, component_order, flag_components = (
+                classify_disjoint_components(
+                    dem,
+                    self.component_classifier,
+                    component_order=self.component_order,
+                    flag_components=self.flag_components,
+                )
+            )
+        elif self.split_flags:
+            detector_components = []
+            if self.component_order is not None:
+                component_order = [int(x) for x in self.component_order]
+            if self.flag_components is not None:
+                flag_components = [int(x) for x in self.flag_components]
+        else:
+            detector_components = self._classify_detector_components(dem)
+            if self.component_order is not None:
+                component_order = [int(x) for x in self.component_order]
+            if self.flag_components is not None:
+                flag_components = [int(x) for x in self.flag_components]
+
         config_kwargs = dict(
             det_beam=self.det_beam,
             beam_climbing=self.beam_climbing,
@@ -238,6 +347,10 @@ class MultiPassSinterDecoder(sinter.Decoder):
             num_passes=self.num_passes,
             base_config=base_config,
             strategy=self.strategy,
+            split_flags=self.split_flags,
+            component_order=component_order,
+            flag_components=flag_components,
+            suppressed_prob=self.suppressed_prob,
         )
 
 
@@ -269,4 +382,4 @@ def get_sinter_decoders() -> dict[str, sinter.Decoder]:
     }
 
 
-__all__ = ["MultiPassSinterDecoder", "get_sinter_decoders"]
+__all__ = ["MultiPassSinterDecoder", "classify_disjoint_components", "get_sinter_decoders"]

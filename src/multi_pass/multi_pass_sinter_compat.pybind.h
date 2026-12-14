@@ -46,7 +46,9 @@ struct MultiPassSinterCompiledDecoder {
 
 MultiPassSinterCompiledDecoder compile_multi_pass_decoder_for_dem(
     const py::object& dem, const std::vector<int>& detector_components, size_t num_passes,
-    TesseractConfig base_config, SchedulingStrategy strategy) {
+    TesseractConfig base_config, SchedulingStrategy strategy, bool split_flags = false,
+    const std::vector<int>& component_order = {}, const std::vector<int>& flag_components = {},
+    double suppressed_prob = 1e-6) {
   stim::DetectorErrorModel stim_dem(py::cast<std::string>(py::str(dem)).c_str());
   base_config.dem = stim_dem;
   MultiPassTesseractConfig config{
@@ -54,6 +56,10 @@ MultiPassSinterCompiledDecoder compile_multi_pass_decoder_for_dem(
       .num_passes = num_passes,
       .detector_components = detector_components,
       .strategy = strategy,
+      .split_flags = split_flags,
+      .component_order = component_order,
+      .flag_components = flag_components,
+      .suppressed_prob = suppressed_prob,
   };
   auto decoder = std::make_unique<MultiPassTesseractDecoder>(std::move(config));
   return MultiPassSinterCompiledDecoder{
@@ -78,7 +84,9 @@ void pybind_multi_pass_sinter_compat(py::module& m) {
 
   m.def("_compile_multi_pass_decoder_for_dem", &compile_multi_pass_decoder_for_dem, py::kw_only(),
         py::arg("dem"), py::arg("detector_components"), py::arg("num_passes"),
-        py::arg("base_config"), py::arg("strategy"));
+        py::arg("base_config"), py::arg("strategy"), py::arg("split_flags") = false,
+        py::arg("component_order") = std::vector<int>(),
+        py::arg("flag_components") = std::vector<int>(), py::arg("suppressed_prob") = 1e-6);
 }
 
 }  // namespace tesseract_decoder

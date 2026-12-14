@@ -18,6 +18,51 @@ namespace py = pybind11;
 
 namespace bp {
 
+#define TESSERACT_BP_PARAMS_PLAIN_FIELDS(X) \
+  X(max_iter)                               \
+  X(stop_at_convergence)                    \
+  X(normalization_factor)                   \
+  X(random_schedule)                        \
+  X(random_seed)                            \
+  X(osd_truncation_factor)                  \
+  X(osd_early_exit)                         \
+  X(osd_order)                              \
+  X(osd_weight)                             \
+  X(use_soft_reweighting)                   \
+  X(bp_simd_batch)                          \
+  X(bp_compaction)                          \
+  X(bp_merge_duplicates)                    \
+  X(bp_serial_schedule)                     \
+  X(osd_col_truncation)                     \
+  X(osd_partial_sort)                       \
+  X(osd_cluster_decompose)                  \
+  X(osd_bitpack)
+
+inline py::dict bp_params_to_dict(const BPParams& p) {
+  py::dict d;
+#define TESSERACT_BP_PARAMS_SAVE(field) d[#field] = p.field;
+  TESSERACT_BP_PARAMS_PLAIN_FIELDS(TESSERACT_BP_PARAMS_SAVE)
+#undef TESSERACT_BP_PARAMS_SAVE
+  d["bp_mode"] = static_cast<int>(p.bp_mode);
+  d["bp_reweight_mode"] = static_cast<int>(p.bp_reweight_mode);
+  return d;
+}
+
+inline BPParams bp_params_from_dict(const py::dict& d) {
+  BPParams p;
+#define TESSERACT_BP_PARAMS_LOAD(field) \
+  if (d.contains(#field)) p.field = d[#field].cast<decltype(p.field)>();
+  TESSERACT_BP_PARAMS_PLAIN_FIELDS(TESSERACT_BP_PARAMS_LOAD)
+#undef TESSERACT_BP_PARAMS_LOAD
+  if (d.contains("bp_mode")) p.bp_mode = static_cast<BpMode>(d["bp_mode"].cast<int>());
+  if (d.contains("bp_reweight_mode")) {
+    p.bp_reweight_mode = static_cast<BpReweightMode>(d["bp_reweight_mode"].cast<int>());
+  }
+  return p;
+}
+
+#undef TESSERACT_BP_PARAMS_PLAIN_FIELDS
+
 void add_bp_module(py::module& root) {
   auto m = root.def_submodule("bp", "Module containing the Belief Propagation decoder");
 
@@ -70,7 +115,8 @@ void add_bp_module(py::module& root) {
       .def_readwrite("osd_cluster_decompose", &BPParams::osd_cluster_decompose)
       .def_readwrite("osd_bitpack", &BPParams::osd_bitpack)
       .def(py::self == py::self)
-      .def(py::self != py::self);
+      .def(py::self != py::self)
+      .def(py::pickle(&bp_params_to_dict, &bp_params_from_dict));
 
   py::class_<OsdPostProcessor, std::shared_ptr<OsdPostProcessor>>(m, "OsdPostProcessor")
       .def(py::init<const TannerGraph&, size_t, size_t>(), py::arg("graph"),
@@ -153,13 +199,43 @@ void add_bp_module(py::module& root) {
       .def("cost_from_errors", &TesseractBpDecoder::cost_from_errors, py::arg("predicted_errors"));
 
   py::class_<MultiPassBpConfig>(m, "MultiPassBpConfig")
-      .def(py::init<BPParams, size_t, std::vector<int>, bool>(), py::arg("params") = BPParams(),
-           py::arg("num_passes") = DEFAULT_NUM_PASSES,
-           py::arg("detector_components") = std::vector<int>(), py::arg("soft_reweight") = true)
+      .def(py::init([](BPParams params, size_t num_passes, std::vector<int> detector_components,
+                       bool soft_reweight, bool split_flags, std::vector<int> component_order,
+                       std::vector<int> flag_components, double suppressed_prob) {
+             MultiPassBpConfig cfg;
+             cfg.params = std::move(params);
+             cfg.num_passes = num_passes;
+             cfg.detector_components = std::move(detector_components);
+             cfg.soft_reweight = soft_reweight;
+             cfg.split_flags = split_flags;
+             cfg.component_order = std::move(component_order);
+             cfg.flag_components = std::move(flag_components);
+             cfg.suppressed_prob = suppressed_prob;
+             return cfg;
+           }),
+           py::arg("params") = BPParams(), py::arg("num_passes") = DEFAULT_NUM_PASSES,
+           py::arg("detector_components") = std::vector<int>(), py::arg("soft_reweight") = true,
+           py::arg("split_flags") = false, py::arg("component_order") = std::vector<int>(),
+           py::arg("flag_components") = std::vector<int>(), py::arg("suppressed_prob") = 1e-6)
       .def_readwrite("params", &MultiPassBpConfig::params)
       .def_readwrite("num_passes", &MultiPassBpConfig::num_passes)
       .def_readwrite("detector_components", &MultiPassBpConfig::detector_components)
-      .def_readwrite("soft_reweight", &MultiPassBpConfig::soft_reweight);
+      .def_readwrite("soft_reweight", &MultiPassBpConfig::soft_reweight)
+      .def_readwrite("split_flags", &MultiPassBpConfig::split_flags)
+      .def_readwrite("component_order", &MultiPassBpConfig::component_order)
+      .def_readwrite("flag_components", &MultiPassBpConfig::flag_components)
+      .def_readwrite("suppressed_prob", &MultiPassBpConfig::suppressed_prob);
+
+  m.def(
+      "classify_detector_components_with_flags",
+      [](py::object dem) {
+        auto fc = tesseract_decoder::classify_detector_components_with_flags(
+            tesseract_decoder::parse_py_object<stim::DetectorErrorModel>(dem));
+        return py::make_tuple(fc.detector_components, fc.flag_components);
+      },
+      py::arg("dem"),
+      "Classifies detectors into disjoint (measure_basis, is_flag) components, returning "
+      "(detector_components, flag_components).");
 
   py::class_<MultiPassBpDecoder>(m, "MultiPassBpDecoder", "Multi-Pass Belief Propagation decoder.")
       .def(py::init([](py::object dem, const MultiPassBpConfig& config) {
@@ -176,7 +252,9 @@ void add_bp_module(py::module& root) {
       .def_property_readonly("num_detectors", &MultiPassBpDecoder::total_detectors)
       .def_property_readonly("total_detectors", &MultiPassBpDecoder::total_detectors)
       .def_property_readonly("num_observables", &MultiPassBpDecoder::num_observables)
+      .def_property_readonly("num_components", &MultiPassBpDecoder::num_components)
       .def_property_readonly("total_variables", &MultiPassBpDecoder::total_variables)
+      .def_property_readonly("pass_schedule", &MultiPassBpDecoder::pass_schedule)
       .def(
           "decode",
           [](MultiPassBpDecoder& self, const py::array_t<bool>& syndrome) {
@@ -197,7 +275,41 @@ void add_bp_module(py::module& root) {
           },
           py::arg("syndrome"),
           py::call_guard<py::scoped_ostream_redirect, py::scoped_estream_redirect>(),
-          "Decodes a single shot from a dense boolean array using Multi-Pass BP.");
+          "Decodes a single shot from a dense boolean array using Multi-Pass BP.")
+      .def(
+          "decode_batch",
+          [](MultiPassBpDecoder& self, const py::array_t<bool>& syndromes) {
+            if (syndromes.ndim() != 2) {
+              throw std::invalid_argument("Syndromes must be a 2D boolean array.");
+            }
+            if (static_cast<size_t>(syndromes.shape(1)) != self.total_detectors()) {
+              throw std::invalid_argument(
+                  "Syndrome width does not match decoder detector count.");
+            }
+            const size_t num_shots = static_cast<size_t>(syndromes.shape(0));
+            const size_t num_dets = self.total_detectors();
+            const size_t num_obs = self.num_observables();
+            auto buf = syndromes.unchecked<2>();
+            std::vector<std::vector<uint64_t>> batch(num_shots);
+            for (size_t s = 0; s < num_shots; ++s) {
+              for (size_t d = 0; d < num_dets; ++d) {
+                if (buf(s, d)) batch[s].push_back(d);
+              }
+            }
+            auto preds = self.decode_batch(batch);
+            py::array_t<bool> out({static_cast<py::ssize_t>(num_shots),
+                                   static_cast<py::ssize_t>(num_obs)});
+            auto out_mut = out.mutable_unchecked<2>();
+            for (size_t s = 0; s < num_shots; ++s) {
+              for (size_t o = 0; o < num_obs; ++o) {
+                out_mut(s, o) = (o < preds[s].size()) ? (preds[s][o] != 0) : false;
+              }
+            }
+            return out;
+          },
+          py::arg("syndromes"),
+          py::call_guard<py::scoped_ostream_redirect, py::scoped_estream_redirect>(),
+          "Decodes a batch of shots from a 2D boolean array using Multi-Pass BP.");
 }
 
 }  // namespace bp

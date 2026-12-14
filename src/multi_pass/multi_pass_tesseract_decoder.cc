@@ -188,27 +188,118 @@ MultiPassExecutionPlan::DemStatistics dem_statistics(size_t detector_count,
 
 MultiPassTesseractDecoder::MultiPassTesseractDecoder(MultiPassTesseractConfig config)
     : num_passes(config.num_passes), strategy(config.strategy) {
-  if (num_passes < 1 || num_passes > 2) {
-    throw std::invalid_argument("num_passes must be 1 or 2.");
+  if (num_passes < 1) {
+    throw std::invalid_argument("num_passes must be at least 1.");
   }
   if (strategy != SchedulingStrategy::Static && strategy != SchedulingStrategy::Causal) {
     throw std::invalid_argument("Invalid multi-pass scheduling strategy.");
   }
-  if (num_passes == 2 && !config.component_config.merge_errors) {
+  if (num_passes >= 2 && !config.component_config.merge_errors) {
     throw std::invalid_argument(
         "Two-pass decoding requires merge_errors=true because reweighting is defined on "
         "aggregate component symptoms; use one pass to decode unmerged error mechanisms.");
   }
   std::vector<int> detector_components = std::move(config.detector_components);
+  std::vector<int> flag_components = std::move(config.flag_components);
+  if (detector_components.empty() && config.split_flags) {
+    auto fc = classify_detector_components_with_flags(config.component_config.dem);
+    if (!fc.detector_components.empty()) {
+      detector_components = std::move(fc.detector_components);
+      if (flag_components.empty()) flag_components = std::move(fc.flag_components);
+    }
+  }
   if (detector_components.empty()) {
     detector_components = classify_canonical_detector_bases(config.component_config.dem);
   }
+
+  std::set<int> unique_labels(detector_components.begin(), detector_components.end());
+  const bool use_disjoint_k =
+      (unique_labels.size() > 2) || !flag_components.empty() || !config.component_order.empty();
+  if (use_disjoint_k) {
+    initialize_disjoint_k(config.component_config.dem, detector_components, config.component_order,
+                          flag_components, config.suppressed_prob, config.component_config);
+    return;
+  }
+  if (num_passes > 2) {
+    throw std::invalid_argument("num_passes must be 1 or 2.");
+  }
   initialize(config.component_config.dem, detector_components, config.component_config);
+}
+
+void MultiPassTesseractDecoder::initialize_disjoint_k(const stim::DetectorErrorModel& dem,
+                                                      const std::vector<int>& detector_components,
+                                                      const std::vector<int>& component_order,
+                                                      const std::vector<int>& flag_components,
+                                                      double suppressed_prob,
+                                                      const TesseractConfig& base_config) {
+  DisjointComponentDem prepared = prepare_disjoint_component_dem(
+      dem, detector_components, component_order, flag_components, suppressed_prob,
+      /*compact_local_ids=*/false);
+  const size_t k = prepared.num_components;
+  is_forward_dag = true;
+  monolithic_dem = dem.flattened();
+  global_det_to_comp_id = std::move(prepared.detector_components);
+  component_decoders.clear();
+  component_decoders.resize(k);
+  for (size_t d = 0; d < global_det_to_comp_id.size(); ++d) {
+    component_decoders[global_det_to_comp_id[d]].active_detector_count++;
+  }
+
+  std::vector<std::map<std::vector<uint32_t>, std::pair<size_t, double>>> dets_to_error(k);
+  for (size_t c = 0; c < k; ++c) {
+    auto& comp_dec = component_decoders[c];
+    comp_dec.assignment_label = prepared.assignment_labels[c];
+    TesseractConfig cfg = base_config;
+    cfg.dem = std::move(prepared.component_dems[c]);
+    comp_dec.decoder = std::make_unique<TesseractDecoder>(std::move(cfg));
+
+    for (size_t err_idx = 0; err_idx < comp_dec.decoder->error_count(); ++err_idx) {
+      const auto& sym = comp_dec.decoder->error_symptom(err_idx);
+      comp_dec.affects_observable |= !sym.observables.empty();
+      if (num_passes >= 2) {
+        std::vector<uint32_t> dets(sym.detectors.begin(), sym.detectors.end());
+        std::sort(dets.begin(), dets.end());
+        dets_to_error[c][std::move(dets)] = {
+            comp_dec.decoder->dem_error_index(err_idx),
+            comp_dec.decoder->error_probability(err_idx)};
+      }
+    }
+    comp_dec.affects_observable = comp_dec.affects_observable && prepared.affects_observable[c];
+  }
+
+  if (num_passes >= 2) {
+    for (const auto& edge : prepared.reweight_edges) {
+      const size_t s = edge.source_component;
+      const size_t t = edge.target_component;
+      for (const auto& tr : edge.transfers) {
+        auto it_src = dets_to_error[s].find(tr.source_global_detectors);
+        if (it_src == dets_to_error[s].end()) continue;
+        auto it_tgt = dets_to_error[t].find(tr.target_global_detectors);
+        if (it_tgt == dets_to_error[t].end()) continue;
+        component_decoders[s].reweight_rules[it_src->second.first].push_back(
+            {t, it_tgt->second.first, tr.conditional_probability, it_tgt->second.second});
+      }
+    }
+  }
+
+  pass_schedule.clear();
+  if (num_passes == 1) {
+    std::vector<size_t> all_comps(k);
+    for (size_t c = 0; c < k; ++c) all_comps[c] = c;
+    pass_schedule.push_back(std::move(all_comps));
+  } else {
+    pass_schedule.reserve(k);
+    for (size_t c = 0; c < k; ++c) pass_schedule.push_back({c});
+  }
+  num_passes = pass_schedule.size();
 }
 
 void MultiPassTesseractDecoder::initialize(const stim::DetectorErrorModel& dem,
                                            const std::vector<int>& detector_components,
                                            const TesseractConfig& base_config) {
+  is_forward_dag = false;
+  component_decoders.clear();
+  component_decoders.resize(2);
   TwoComponentDem prepared = prepare_two_component_dem(dem, detector_components);
   global_det_to_comp_id = prepared.detector_components;
   for (size_t d = 0; d < global_det_to_comp_id.size(); ++d) {
@@ -362,13 +453,16 @@ DecodeResult MultiPassTesseractDecoder::decode_result(const std::vector<uint64_t
     }
   }
 
-  std::array<DecodeResult, 2> component_results;
-  std::array<std::map<size_t, double>, 2> probability_updates;
+  const size_t num_components = component_decoders.size();
+  std::vector<DecodeResult> component_results(num_components);
+  std::vector<std::map<size_t, double>> probability_updates(num_components);
+  std::vector<bool> comp_ran(num_components, false);
   bool aggregate_low_confidence = false;
 
-  for (size_t pass = 0; pass < num_passes; ++pass) {
-    bool is_final_pass = pass + 1 == num_passes;
+  for (size_t pass = 0; pass < pass_schedule.size(); ++pass) {
+    bool is_final_pass = pass + 1 == pass_schedule.size();
     for (size_t component : pass_schedule[pass]) {
+      comp_ran[component] = true;
       auto& component_decoder = component_decoders.at(component);
       std::vector<uint64_t> component_detections;
       for (uint64_t detector : detections) {
@@ -411,7 +505,15 @@ DecodeResult MultiPassTesseractDecoder::decode_result(const std::vector<uint64_t
 
   std::set<int> flipped_observables;
   double aggregate_cost = 0;
-  for (size_t component : pass_schedule.back()) {
+  std::vector<size_t> final_comps;
+  if (is_forward_dag) {
+    for (size_t c = 0; c < num_components; ++c) {
+      if (comp_ran[c] && component_decoders[c].affects_observable) final_comps.push_back(c);
+    }
+  } else {
+    final_comps = pass_schedule.back();
+  }
+  for (size_t component : final_comps) {
     const auto& component_result = component_results.at(component);
     for (int observable : component_result.predictions) {
       if (!flipped_observables.erase(observable)) {

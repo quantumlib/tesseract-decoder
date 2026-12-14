@@ -94,6 +94,7 @@ struct Args {
 
   bool verbose = false;
   bool print_stats = false;
+  bool split_flags = false;
 
   bool sparsify_errors = false;
   int sparsify_base_degree = -1;
@@ -113,6 +114,7 @@ struct Args {
     config.component_config = component_config;
     config.num_passes = num_passes;
     config.strategy = multipass_strategy;
+    config.split_flags = split_flags;
     auto decoder = std::make_unique<MultiPassTesseractDecoder>(std::move(config));
     if (print_plan) {
       std::cerr << decoder->get_execution_plan().str();
@@ -586,6 +588,15 @@ int main(int argc, char* argv[]) {
       .help("Enable multi-pass graph shattering for correlated error decoding")
       .flag()
       .store_into(args.multipass);
+  program.add_argument("--split-flags")
+      .help(
+          "Split detectors into disjoint (measure_basis, is_flag) passes with two-sided flag "
+          "conditioning (implies --multipass)")
+      .flag()
+      .action([&args](const std::string&) {
+        args.split_flags = true;
+        args.multipass = true;
+      });
   program.add_argument("--print-multipass-plan")
       .help("Print the multi-pass components, dependencies, and schedule to stderr")
       .flag()

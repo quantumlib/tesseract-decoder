@@ -104,7 +104,7 @@ target_link_libraries(error_correlations PUBLIC libstim)
 add_library(dem_decomposition ${TESSERACT_SRC_DIR}/multi_pass/dem_decomposition.cc ${TESSERACT_SRC_DIR}/multi_pass/dem_decomposition.h)
 target_include_directories(dem_decomposition PUBLIC ${TESSERACT_SRC_DIR})
 target_compile_options(dem_decomposition PRIVATE ${OPT_COPTS})
-target_link_libraries(dem_decomposition PUBLIC libstim)
+target_link_libraries(dem_decomposition PUBLIC libstim PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(tesseract_lib
   ${TESSERACT_SRC_DIR}/tesseract.cc
@@ -213,6 +213,7 @@ set_tests_properties(multi_pass_tesseract_decoder_test PROPERTIES WORKING_DIRECT
 
 add_executable(bp_tests
   ${TESSERACT_SRC_DIR}/bp/bp_serial_min_sum.test.cc
+  ${TESSERACT_SRC_DIR}/bp/multi_pass_bp_decoder.test.cc
   ${TESSERACT_SRC_DIR}/bp/tanner_graph.test.cc
   ${TESSERACT_SRC_DIR}/bp/osd_post_processor.test.cc
 )

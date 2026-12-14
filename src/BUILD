@@ -275,6 +275,7 @@ cc_library(
     copts = OPT_COPTS,
     linkopts = OPT_LINKOPTS,
     deps = [
+        "@nlohmann_json//:json",
         "@stim//:stim_lib",
     ],
 )
@@ -442,6 +443,7 @@ cc_test(
     name = "bp_tests",
     srcs = [
         "bp/bp_serial_min_sum.test.cc",
+        "bp/multi_pass_bp_decoder.test.cc",
         "bp/tanner_graph.test.cc",
         "bp/osd_post_processor.test.cc",
     ],

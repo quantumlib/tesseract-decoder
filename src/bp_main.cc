@@ -64,6 +64,8 @@ struct Args {
   double osd_truncation_factor = DEFAULT_OSD_TRUNCATION_FACTOR;
   bool profile = false;
   bool multipass = DEFAULT_MULTIPASS;
+  bool multipass_explicit_false = false;
+  bool split_flags = false;
   size_t num_passes = DEFAULT_NUM_PASSES;
   bool multipass_soft_reweight = false;
   std::string bp_mode_str = "full";
@@ -107,6 +109,9 @@ struct Args {
     }
     if (bp_mode_str != "full" && bp_mode_str != "wavefront") {
       throw std::invalid_argument("--bp-mode must be one of: full, wavefront");
+    }
+    if (split_flags && (multipass_explicit_false || !multipass)) {
+      throw std::invalid_argument("--split-flags cannot be combined with --no-multipass.");
     }
   }
 
@@ -335,11 +340,26 @@ int main(int argc, char* argv[]) {
   program.add_argument("--multipass")
       .help("Enable Multi-Pass Shattered BP decoding (default: disabled)")
       .flag()
-      .action([&args](const std::string&) { args.multipass = true; });
+      .action([&args](const std::string&) {
+        args.multipass = true;
+        args.multipass_explicit_false = false;
+      });
   program.add_argument("--no-multipass")
       .help("Disable Multi-Pass Shattered BP decoding (use monolithic Tanner graph, default)")
       .flag()
-      .action([&args](const std::string&) { args.multipass = false; });
+      .action([&args](const std::string&) {
+        args.multipass = false;
+        args.multipass_explicit_false = true;
+      });
+  program.add_argument("--split-flags")
+      .help(
+          "Split detectors into disjoint (measure_basis, is_flag) passes with two-sided flag "
+          "conditioning (implies --multipass)")
+      .flag()
+      .action([&args](const std::string&) {
+        args.split_flags = true;
+        args.multipass = true;
+      });
   program.add_argument("--bp-merge-duplicates")
       .help("Merge DEM error mechanisms with identical detector symptoms (default: enabled)")
       .flag()
@@ -545,7 +565,11 @@ int main(int argc, char* argv[]) {
   std::vector<std::unique_ptr<MultiPassBpDecoder>> mp_decoders(args.num_threads);
   std::vector<std::shared_ptr<OsdPostProcessor>> pps(args.num_threads);
 
-  MultiPassBpConfig mp_config{params, args.num_passes, {}, args.multipass_soft_reweight};
+  MultiPassBpConfig mp_config;
+  mp_config.params = params;
+  mp_config.num_passes = args.num_passes;
+  mp_config.soft_reweight = args.multipass_soft_reweight;
+  mp_config.split_flags = args.split_flags;
 
   const size_t total_shots = shots.size();
   const size_t num_observables = dem.count_observables();
@@ -682,6 +706,7 @@ int main(int argc, char* argv[]) {
     const char* bp_mode_effective = (params.bp_mode == BpMode::kWavefront) ? "wavefront" : "full";
     nlohmann::json config_json = {
         {"multipass", args.multipass},
+        {"split_flags", args.split_flags},
         {"num_passes", args.num_passes},
         {"max_iter", params.max_iter},
         {"normalization_factor", float_param_for_json(params.normalization_factor)},

@@ -202,7 +202,7 @@ MultiPassBpDecoder::MultiPassBpDecoder(const stim::DetectorErrorModel& dem,
        reweight_mode_ == BpReweightMode::kSoftLlrPure)) {
     reweight_mode_ = BpReweightMode::kHard;
   }
-  initialize(dem, config.detector_components, config.params);
+  initialize(dem, config);
 }
 
 MultiPassBpDecoder::MultiPassBpDecoder(const stim::DetectorErrorModel& dem, const BPParams& params,
@@ -217,14 +217,140 @@ MultiPassBpDecoder::MultiPassBpDecoder(const stim::DetectorErrorModel& dem, cons
        reweight_mode_ == BpReweightMode::kSoftLlrPure)) {
     reweight_mode_ = BpReweightMode::kHard;
   }
-  initialize(dem, detector_components, params);
+  MultiPassBpConfig config;
+  config.params = params;
+  config.num_passes = num_passes;
+  config.detector_components = detector_components;
+  initialize(dem, config);
+}
+
+void MultiPassBpDecoder::initialize_disjoint_k(const stim::DetectorErrorModel& dem,
+                                               const std::vector<int>& comps,
+                                               const std::vector<int>& component_order,
+                                               const std::vector<int>& flag_components,
+                                               double suppressed_prob, const BPParams& params) {
+  tesseract_decoder::DisjointComponentDem prepared =
+      tesseract_decoder::prepare_disjoint_component_dem(
+          dem, comps, component_order, flag_components, suppressed_prob,
+          /*compact_local_ids=*/true);
+
+  const size_t k = prepared.num_components;
+  is_forward_dag_ = true;
+  global_det_to_comp_id_ = std::move(prepared.detector_components);
+  local_to_global_det_ = std::move(prepared.local_to_global);
+  global_to_local_det_.assign(global_det_to_comp_id_.size(), 0);
+  for (size_t c = 0; c < k; ++c) {
+    for (size_t local = 0; local < local_to_global_det_[c].size(); ++local) {
+      global_to_local_det_[local_to_global_det_[c][local]] = static_cast<uint32_t>(local);
+    }
+  }
+
+  component_decoders_.clear();
+  component_decoders_.resize(k);
+  std::vector<std::map<std::vector<uint32_t>, std::pair<size_t, LLR_INT>>> dets_to_var(k);
+  for (size_t c = 0; c < k; ++c) {
+    auto& comp_dec = component_decoders_[c];
+    comp_dec.assignment_label = prepared.assignment_labels[c];
+    comp_dec.active_detector_count = local_to_global_det_[c].size();
+    comp_dec.decoder = std::make_unique<TesseractBpDecoder>(prepared.component_dems[c], params);
+    comp_dec.post_processor = comp_dec.decoder->create_post_processor();
+    comp_dec.affects_observable =
+        prepared.affects_observable[c] && (comp_dec.decoder->num_observables() > 0);
+
+    if (num_passes_ > 1) {
+      for (size_t v = 0; v < comp_dec.decoder->num_variables(); ++v) {
+        auto sym = comp_dec.decoder->variable_symptom(v);
+        std::vector<uint32_t> global_dets;
+        global_dets.reserve(sym.detectors.size());
+        for (int local_d : sym.detectors) {
+          global_dets.push_back(local_to_global_det_[c][local_d]);
+        }
+        std::sort(global_dets.begin(), global_dets.end());
+        LLR_INT prior = comp_dec.decoder->graph().priors[v];
+        dets_to_var[c][std::move(global_dets)] = {v, prior};
+      }
+    }
+  }
+
+  if (num_passes_ > 1) {
+    for (const auto& edge : prepared.reweight_edges) {
+      const size_t s = edge.source_component;
+      const size_t t = edge.target_component;
+      for (const auto& tr : edge.transfers) {
+        auto it_src = dets_to_var[s].find(tr.source_global_detectors);
+        if (it_src == dets_to_var[s].end()) continue;
+        auto it_tgt = dets_to_var[t].find(tr.target_global_detectors);
+        if (it_tgt == dets_to_var[t].end()) continue;
+        LLR_INT reweight_llr = prob_double_to_llr_int(std::min(tr.conditional_probability, 0.499));
+        if (reweight_llr < it_tgt->second.second) {
+          auto& rules_vec = component_decoders_[s].reweight_rules[it_src->second.first];
+          bool merged = false;
+          for (auto& existing : rules_vec) {
+            if (existing.target_comp_idx == t && existing.target_var_idx == it_tgt->second.first) {
+              existing.reweight_llr = std::min(existing.reweight_llr, reweight_llr);
+              merged = true;
+              break;
+            }
+          }
+          if (!merged) {
+            rules_vec.push_back({t, it_tgt->second.first, reweight_llr});
+          }
+        }
+      }
+    }
+  }
+
+  for (size_t c = 0; c < k; ++c) {
+    auto& src_vars = component_decoders_[c].reweight_source_vars;
+    src_vars.clear();
+    src_vars.reserve(component_decoders_[c].reweight_rules.size());
+    for (const auto& [var_idx, rules] : component_decoders_[c].reweight_rules) {
+      if (!rules.empty()) src_vars.push_back(var_idx);
+    }
+    std::sort(src_vars.begin(), src_vars.end());
+  }
+
+  pass_schedule_.clear();
+  if (num_passes_ == 1) {
+    std::vector<size_t> all_comps(k);
+    std::iota(all_comps.begin(), all_comps.end(), 0);
+    pass_schedule_.push_back(std::move(all_comps));
+  } else {
+    pass_schedule_.reserve(k);
+    for (size_t c = 0; c < k; ++c) pass_schedule_.push_back({c});
+  }
 }
 
 void MultiPassBpDecoder::initialize(const stim::DetectorErrorModel& dem,
-                                    const std::vector<int>& detector_components,
-                                    const BPParams& params) {
-  std::vector<int> comps =
-      detector_components.empty() ? classify_detector_components(dem) : detector_components;
+                                    const MultiPassBpConfig& config) {
+  const BPParams& params = config.params;
+  std::vector<int> comps = config.detector_components;
+  std::vector<int> flag_comps = config.flag_components;
+
+  if (comps.empty() && config.split_flags) {
+    auto fc = tesseract_decoder::classify_detector_components_with_flags(dem);
+    if (!fc.detector_components.empty()) {
+      comps = std::move(fc.detector_components);
+      if (flag_comps.empty()) flag_comps = std::move(fc.flag_components);
+    }
+  }
+  if (comps.empty()) {
+    comps = classify_detector_components(dem);
+  }
+
+  std::set<int> unique_labels(comps.begin(), comps.end());
+  const bool use_disjoint_k =
+      (unique_labels.size() > 2) || !flag_comps.empty() || !config.component_order.empty();
+  if (use_disjoint_k) {
+    initialize_disjoint_k(dem, comps, config.component_order, flag_comps, config.suppressed_prob,
+                          params);
+    return;
+  }
+
+  is_forward_dag_ = false;
+  component_decoders_.clear();
+  component_decoders_.resize(2);
+  local_to_global_det_.assign(2, {});
 
   auto setup_single_component_fallback = [&]() {
     size_t num_dets = dem.flattened().count_detectors();
@@ -245,7 +371,7 @@ void MultiPassBpDecoder::initialize(const stim::DetectorErrorModel& dem,
     pass_schedule_ = {{0}};
   };
 
-  if (std::set<int>(comps.begin(), comps.end()).size() != 2) {
+  if (unique_labels.size() != 2) {
     setup_single_component_fallback();
     return;
   }
@@ -414,9 +540,9 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
   std::vector<std::vector<uint8_t>> results(num_shots);
   if (num_shots == 0) return results;
 
-  std::array<std::vector<std::vector<uint64_t>>, 2> comp_syndromes;
-  comp_syndromes[0].resize(num_shots);
-  comp_syndromes[1].resize(num_shots);
+  const size_t num_comps = component_decoders_.size();
+  std::vector<std::vector<std::vector<uint64_t>>> comp_syndromes(num_comps);
+  for (size_t c = 0; c < num_comps; ++c) comp_syndromes[c].resize(num_shots);
   for (size_t s = 0; s < num_shots; ++s) {
     for (uint64_t d : detection_events_batch[s]) {
       if (d < global_det_to_comp_id_.size()) {
@@ -426,27 +552,27 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
     }
   }
 
-  std::array<std::vector<std::vector<std::pair<size_t, LLR_INT>>>, 2> sparse_custom_priors_per_shot;
+  std::vector<std::vector<std::vector<std::pair<size_t, LLR_INT>>>> sparse_custom_priors_per_shot(
+      num_comps);
   if (pass_schedule_.size() > 1) {
-    sparse_custom_priors_per_shot[0].resize(num_shots);
-    sparse_custom_priors_per_shot[1].resize(num_shots);
+    for (size_t c = 0; c < num_comps; ++c) sparse_custom_priors_per_shot[c].resize(num_shots);
   }
 
-  std::array<std::vector<std::vector<size_t>>, 2> comp_predicted_errors;
-  comp_predicted_errors[0].resize(num_shots);
-  comp_predicted_errors[1].resize(num_shots);
+  std::vector<std::vector<std::vector<size_t>>> comp_predicted_errors(num_comps);
+  for (size_t c = 0; c < num_comps; ++c) comp_predicted_errors[c].resize(num_shots);
   const bool need_soft_posteriors = (reweight_mode_ == BpReweightMode::kSoftLlr ||
                                      reweight_mode_ == BpReweightMode::kSoftLlrPure);
-  std::array<std::vector<std::vector<std::pair<size_t, double>>>, 2> comp_soft_posteriors;
+  std::vector<std::vector<std::vector<std::pair<size_t, double>>>> comp_soft_posteriors(num_comps);
   if (need_soft_posteriors) {
-    comp_soft_posteriors[0].resize(num_shots);
-    comp_soft_posteriors[1].resize(num_shots);
+    for (size_t c = 0; c < num_comps; ++c) comp_soft_posteriors[c].resize(num_shots);
   }
-  std::array<std::vector<std::vector<uint8_t>>, 2> comp_results;
+  std::vector<std::vector<std::vector<uint8_t>>> comp_results(num_comps);
+  std::vector<bool> comp_ran(num_comps, false);
 
   for (size_t pass = 0; pass < pass_schedule_.size(); ++pass) {
     const bool is_final_pass = (pass + 1 == pass_schedule_.size());
     for (size_t comp : pass_schedule_[pass]) {
+      comp_ran[comp] = true;
       comp_results[comp] = component_decoders_[comp].decoder->decode_batch(
           comp_syndromes[comp], component_decoders_[comp].post_processor,
           /*custom_priors_per_shot=*/nullptr, &comp_predicted_errors[comp],
@@ -456,7 +582,10 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
                                                    : nullptr);
     }
     if (!is_final_pass && reweight_mode_ != BpReweightMode::kNone) {
-      if (pass > 0 && pass + 1 < pass_schedule_.size()) {
+      // In legacy 2-component ping-pong, clear priors before rewriting a component that runs again.
+      // In a forward K-component DAG, each downstream component accumulates updates from all
+      // earlier passes, so we must not clear it between intermediate passes.
+      if (!is_forward_dag_ && pass > 0 && pass + 1 < pass_schedule_.size()) {
         for (size_t next_comp : pass_schedule_[pass + 1]) {
           for (size_t s = 0; s < num_shots; ++s) {
             sparse_custom_priors_per_shot[next_comp][s].clear();
@@ -528,9 +657,17 @@ std::vector<std::vector<uint8_t>> MultiPassBpDecoder::decode_batch(
   }
 
   size_t num_obs = num_observables();
+  std::vector<size_t> obs_comps;
+  if (is_forward_dag_) {
+    for (size_t c = 0; c < num_comps; ++c) {
+      if (comp_ran[c] && component_decoders_[c].affects_observable) obs_comps.push_back(c);
+    }
+  } else {
+    obs_comps = pass_schedule_.back();
+  }
   for (size_t s = 0; s < num_shots; ++s) {
     results[s].assign(num_obs, 0);
-    for (size_t comp : pass_schedule_.back()) {
+    for (size_t comp : obs_comps) {
       const auto& c_corr = comp_results[comp][s];
       for (size_t o = 0; o < c_corr.size() && o < num_obs; ++o) results[s][o] ^= c_corr[o];
     }
@@ -544,23 +681,28 @@ std::vector<uint8_t> MultiPassBpDecoder::decode(const std::vector<uint64_t>& det
 }
 
 size_t MultiPassBpDecoder::num_observables() const {
-  return std::max(component_decoders_[0].decoder->num_observables(),
-                  component_decoders_[1].decoder->num_observables());
+  size_t max_obs = 0;
+  for (const auto& comp : component_decoders_) {
+    max_obs = std::max(max_obs, comp.decoder->num_observables());
+  }
+  return max_obs;
 }
 
 size_t MultiPassBpDecoder::total_detectors() const {
-  return component_decoders_[0].active_detector_count +
-         component_decoders_[1].active_detector_count;
+  size_t total = 0;
+  for (const auto& comp : component_decoders_) total += comp.active_detector_count;
+  return total;
 }
 
 size_t MultiPassBpDecoder::total_variables() const {
-  return component_decoders_[0].decoder->num_variables() +
-         component_decoders_[1].decoder->num_variables();
+  size_t total = 0;
+  for (const auto& comp : component_decoders_) total += comp.decoder->num_variables();
+  return total;
 }
 
 BpDecodeProfile MultiPassBpDecoder::profile() const {
   BpDecodeProfile agg;
-  for (size_t c = 0; c < 2; ++c) {
+  for (size_t c = 0; c < component_decoders_.size(); ++c) {
     const auto& cp = component_decoders_[c].decoder->profile();
     agg.t_construct += cp.t_construct;
     agg.t_bp += cp.t_bp;
@@ -574,13 +716,16 @@ BpDecodeProfile MultiPassBpDecoder::profile() const {
     }
   }
   size_t final_comp = pass_schedule_.empty() ? 0 : pass_schedule_.back().front();
-  if (!pass_schedule_.empty()) {
-    for (size_t comp : pass_schedule_.back()) {
+  for (int p = static_cast<int>(pass_schedule_.size()) - 1; p >= 0; --p) {
+    bool found = false;
+    for (size_t comp : pass_schedule_[p]) {
       if (component_decoders_[comp].affects_observable) {
         final_comp = comp;
+        found = true;
         break;
       }
     }
+    if (found) break;
   }
   const auto& fp = component_decoders_[final_comp].decoder->profile();
   agg.num_shots = fp.num_shots;
@@ -591,7 +736,7 @@ BpDecodeProfile MultiPassBpDecoder::profile() const {
 
 OsdProfile MultiPassBpDecoder::osd_profile() const {
   OsdProfile agg;
-  for (size_t c = 0; c < 2; ++c) {
+  for (size_t c = 0; c < component_decoders_.size(); ++c) {
     if (component_decoders_[c].post_processor) {
       agg.merge(component_decoders_[c].post_processor->profile());
     }
@@ -600,7 +745,7 @@ OsdProfile MultiPassBpDecoder::osd_profile() const {
 }
 
 void MultiPassBpDecoder::reset_profile() {
-  for (size_t c = 0; c < 2; ++c) {
+  for (size_t c = 0; c < component_decoders_.size(); ++c) {
     component_decoders_[c].decoder->reset_profile();
     if (component_decoders_[c].post_processor) {
       component_decoders_[c].post_processor->reset_profile();

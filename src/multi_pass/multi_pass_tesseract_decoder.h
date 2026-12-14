@@ -43,6 +43,10 @@ struct MultiPassTesseractConfig {
   size_t num_passes = 2;
   std::vector<int> detector_components;
   SchedulingStrategy strategy = SchedulingStrategy::Causal;
+  bool split_flags = false;
+  std::vector<int> component_order;
+  std::vector<int> flag_components;
+  double suppressed_prob = 1e-6;
 };
 
 struct MultiPassExecutionPlan {
@@ -115,14 +119,20 @@ class MultiPassTesseractDecoder : public Decoder {
 
   size_t num_passes;
   SchedulingStrategy strategy;
+  bool is_forward_dag = false;
   // Retained so execution-plan statistics can be computed on demand.
   stim::DetectorErrorModel monolithic_dem;
-  std::array<ComponentDecoder, 2> component_decoders;
+  std::vector<ComponentDecoder> component_decoders;
   std::vector<std::vector<size_t>> pass_schedule;
   std::vector<int> global_det_to_comp_id;
 
   void initialize(const stim::DetectorErrorModel& dem, const std::vector<int>& detector_components,
                   const TesseractConfig& base_config);
+  void initialize_disjoint_k(const stim::DetectorErrorModel& dem,
+                             const std::vector<int>& detector_components,
+                             const std::vector<int>& component_order,
+                             const std::vector<int>& flag_components, double suppressed_prob,
+                             const TesseractConfig& base_config);
   void build_static_schedule();
   void build_causal_schedule();
 };

@@ -418,5 +418,39 @@ TEST(MultiPassTesseractDecoderTest, StaticSchedulerRunsBothComponentsInEveryPass
   EXPECT_EQ(decoder.decode_result({0, 1}).predictions, std::vector<int>({0}));
 }
 
+TEST(MultiPassTesseractDecoderTest, SplitFlagsThreeComponentTwoSidedConditioning) {
+  // D0 = Z_flag, D1 = X_stab, D2/D3 = Z_stab.
+  // When Z_stab syndrome {D2, D3} fires:
+  //   - without flag D0: two single errors (D2, D3 L0) have p^2 = 1e-4 > suppressed 1e-6 -> L0 = 1.
+  //   - with flag D0: hook error (D0, D2, D3, no L0) is unlocked to p_cond >> 1e-4 -> L0 = 0.
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.01) D0
+        error(0.01) D1
+        error(0.01) D2
+        error(0.01) D3 L0
+        error(0.02) D0 D2 D3
+        detector[{"measure_basis":"Z","is_flag":true}] D0
+        detector[{"measure_basis":"X","is_flag":false}] D1
+        detector[{"measure_basis":"Z","is_flag":false}] D2
+        detector[{"measure_basis":"Z","is_flag":false}] D3
+    )DEM");
+
+  MultiPassTesseractConfig cfg;
+  cfg.component_config.dem = dem;
+  cfg.split_flags = true;
+  MultiPassTesseractDecoder decoder(cfg);
+
+  MultiPassExecutionPlan plan = decoder.get_execution_plan();
+  EXPECT_EQ(plan.components.size(), 3);
+  EXPECT_EQ(plan.num_passes, 3);
+
+  // Unflagged {D2, D3} -> chooses D2 + (D3 L0) -> observable 0 flips.
+  EXPECT_EQ(decoder.decode_result({2, 3}).predictions, std::vector<int>({0}));
+  // Flagged {D0, D2, D3} -> unlocks hook (D2, D3, no L0) -> observable 0 does not flip.
+  EXPECT_TRUE(decoder.decode_result({0, 2, 3}).predictions.empty());
+  // Re-running unflagged verifies stateless probability restoration across shots.
+  EXPECT_EQ(decoder.decode_result({2, 3}).predictions, std::vector<int>({0}));
+}
+
 }  // namespace
 }  // namespace tesseract_decoder

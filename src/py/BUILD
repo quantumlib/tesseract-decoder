@@ -134,6 +134,28 @@ py_test(
     imports = ["..", "."],
 )
 
+py_test(
+    name = "disjoint_multipass_test",
+    srcs = ["disjoint_multipass_test.py"],
+    data = [
+        "//examples/flagged_multipass:example_circuits",
+        "//src:bp",
+        "//src:tesseract",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "@pypi//pytest",
+        "@pypi//sinter",
+        "@pypi//stim",
+        "@pypi//numpy",
+        "//examples/flagged_multipass:flagged_color_code",
+        "//examples/flagged_multipass:heavy_hex_code",
+        "//src:lib_tesseract_decoder",
+        ":multi_pass_sinter_decoders",
+    ],
+    imports = ["..", "."],
+)
+
 
 py_test(
     name = "stub_test",

@@ -16,6 +16,7 @@
 #define DEM_DECOMPOSITION_H
 
 #include <array>
+#include <cstdint>
 #include <vector>
 
 #include "stim.h"
@@ -30,6 +31,65 @@ struct TwoComponentDem {
   stim::DetectorErrorModel decomposed_dem;
   std::array<stim::DetectorErrorModel, 2> component_dems;
 };
+
+struct FlagClassification {
+  // Empty when the DEM lacks basis tags or has no flag detectors.
+  std::vector<int> detector_components;
+  std::vector<int> flag_components;
+};
+
+struct DisjointReweightTransfer {
+  std::vector<uint32_t> source_global_detectors;
+  std::vector<uint32_t> target_global_detectors;
+  double conditional_probability = 0.0;
+};
+
+struct DisjointReweightEdge {
+  size_t source_component = 0;
+  size_t target_component = 0;
+  std::vector<DisjointReweightTransfer> transfers;
+};
+
+struct DisjointComponentDem {
+  // Components are ordered in execution order 0 .. K-1.
+  size_t num_components = 0;
+  std::vector<int> assignment_labels;
+  std::vector<bool> is_flag;
+  std::vector<bool> affects_observable;
+  // Maps each global detector to its execution-order component index in [0, K).
+  std::vector<int> detector_components;
+  std::vector<std::vector<uint32_t>> local_to_global;
+  std::vector<stim::DetectorErrorModel> component_dems;
+  std::vector<DisjointReweightEdge> reweight_edges;
+};
+
+/**
+ * Classifies detectors into up to 4 disjoint (measure_basis, is_flag) components:
+ *   0 = X_flag, 1 = Z_flag, 2 = X_stab, 3 = Z_stab.
+ *
+ * Basis is read from each detector's JSON tag ("measure_basis" or "basis",
+ * including under a nested "md" object). Flag status is read from JSON
+ * "is_flag" (boolean) or, when absent, from a non-zero 5th coordinate
+ * (coords[4] != 0). Returns empty vectors if basis tags are incomplete or no
+ * flag detectors are present.
+ */
+FlagClassification classify_detector_components_with_flags(const stim::DetectorErrorModel& dem);
+
+/**
+ * Splits a DEM into K >= 2 strictly disjoint components in execution order,
+ * applying universal two-sided flag conditioning: any non-flag component
+ * suppresses mechanisms that also touch preceding flag components to
+ * `suppressed_prob`, and only preceding flag components unlock those
+ * mechanisms via forward conditional-probability transfers.
+ *
+ * When `component_order` is empty, an automatic causal order is chosen:
+ * flag components first, non-observable components next, and observable-bearing
+ * components last.
+ */
+DisjointComponentDem prepare_disjoint_component_dem(
+    const stim::DetectorErrorModel& dem, const std::vector<int>& detector_components,
+    const std::vector<int>& component_order = {}, const std::vector<int>& flag_components = {},
+    double suppressed_prob = 1e-6, bool compact_local_ids = true);
 
 /**
  * Validates, decomposes, and splits a DEM assigned to exactly two components.

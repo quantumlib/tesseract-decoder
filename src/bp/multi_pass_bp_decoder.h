@@ -28,6 +28,10 @@ struct MultiPassBpConfig {
   size_t num_passes = DEFAULT_NUM_PASSES;
   std::vector<int> detector_components;
   bool soft_reweight = true;
+  bool split_flags = false;
+  std::vector<int> component_order;
+  std::vector<int> flag_components;
+  double suppressed_prob = 1e-6;
 };
 
 class MultiPassBpDecoder {
@@ -42,6 +46,7 @@ class MultiPassBpDecoder {
       const std::vector<std::vector<uint64_t>>& detection_events_batch);
 
   size_t num_observables() const;
+  size_t num_components() const { return component_decoders_.size(); }
   size_t total_detectors() const;
   size_t total_variables() const;
 
@@ -57,16 +62,21 @@ class MultiPassBpDecoder {
   }
 
  private:
-  void initialize(const stim::DetectorErrorModel& dem, const std::vector<int>& detector_components,
-                  const BPParams& params);
+  void initialize(const stim::DetectorErrorModel& dem, const MultiPassBpConfig& config);
+  void initialize_disjoint_k(const stim::DetectorErrorModel& dem,
+                             const std::vector<int>& comps,
+                             const std::vector<int>& component_order,
+                             const std::vector<int>& flag_components,
+                             double suppressed_prob, const BPParams& params);
   void build_causal_schedule();
 
   size_t num_passes_;
   bool soft_reweight_ = true;
   BpReweightMode reweight_mode_ = DEFAULT_BP_REWEIGHT_MODE;
+  bool is_forward_dag_ = false;
   // Maps a global detector id to its index within its own component decoder (and reverse).
   std::vector<uint32_t> global_to_local_det_;
-  std::array<std::vector<uint32_t>, 2> local_to_global_det_;
+  std::vector<std::vector<uint32_t>> local_to_global_det_;
 
   struct ComponentDecoder {
     int assignment_label = 0;
@@ -78,7 +88,7 @@ class MultiPassBpDecoder {
     std::vector<size_t> reweight_source_vars;
   };
 
-  std::array<ComponentDecoder, 2> component_decoders_;
+  std::vector<ComponentDecoder> component_decoders_;
   std::vector<int> global_det_to_comp_id_;
   std::vector<std::vector<size_t>> pass_schedule_;
 };

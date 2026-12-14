@@ -630,6 +630,21 @@ short-beam variants when runtime matters more. See the
 Equivalent Python configs can enable sparsification with `sparsify_errors=True`,
 `sparsify_base_degree=2` or `3`, and `sparsify_reactivate_limit=-1` to use the built-in heuristic
 clamped to the compiled error count.
+
+## Multi-Pass Flag Splitting (`--split-flags`) and Disjoint K-Component Decoding
+
+Both `bp` and `tesseract` run single-pass monolithic decoding by default, accept `--multipass` for
+2-component decoding, and accept `--split-flags` (which implies `--multipass`) to partition
+detectors into disjoint `(measure_basis, is_flag)` components (for example 3-class
+`Z_flag -> X_stab -> Z_stab` or 4-class `X_flag -> Z_flag -> X_stab -> Z_stab`) with automatic
+two-sided flag conditioning. In Python and Sinter, `TesseractBpSinterDecoder()` defaults to
+single-pass; pass `use_multipass=True`, `split_flags=True`, or a custom `detector_classifier` (with
+optional `flag_components` and `component_order`) to enable multi-pass decoding (and similarly on
+`MultiPassSinterDecoder`).
+
+See [examples/flagged_multipass/README.md](examples/flagged_multipass/README.md) for runnable
+flagged 6.6.6 color code and IBM Heavy-Hex subsystem surface code examples.
+
 ## Help
 
 *   Do you have a feature request or want to report a bug? [Open an issue on

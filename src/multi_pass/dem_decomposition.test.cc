@@ -224,5 +224,124 @@ TEST(DemDecompositionTest, ValidatesExplicitAssignments) {
                std::invalid_argument);
 }
 
+TEST(DemDecompositionTest, ClassifiesFlagDetectorsFromJsonAndFifthCoordinate) {
+  stim::DetectorErrorModel json_dem(R"DEM(
+        error(0.01) D0 D2
+        error(0.01) D1 D3 L0
+        detector[{"measure_basis":"X","is_flag":true}](0, 0, 0) D0
+        detector[{"measure_basis":"Z","is_flag":true}](1, 0, 0) D1
+        detector[{"measure_basis":"X","is_flag":false}](0, 1, 0) D2
+        detector[{"measure_basis":"Z","is_flag":false}](1, 1, 0) D3
+    )DEM");
+  auto fc = classify_detector_components_with_flags(json_dem);
+  EXPECT_EQ(fc.detector_components, (std::vector<int>{0, 1, 2, 3}));
+  EXPECT_EQ(fc.flag_components, (std::vector<int>{0, 1}));
+
+  // 5th-coordinate convention (coords[4] != 0 marks flag detectors).
+  stim::DetectorErrorModel coord_dem(R"DEM(
+        error(0.01) D0 D1 L0
+        detector[{"measure_basis":"Z"}](0, 0, 0, -1, 1) D0
+        detector[{"measure_basis":"Z"}](1, 0, 0, 3, 0) D1
+        detector[{"measure_basis":"X"}](2, 0, 0, 0, 0) D2
+    )DEM");
+  auto fc_coord = classify_detector_components_with_flags(coord_dem);
+  EXPECT_EQ(fc_coord.detector_components, (std::vector<int>{1, 3, 2}));
+  EXPECT_EQ(fc_coord.flag_components, (std::vector<int>{1}));
+
+  // Unflagged DEM returns empty so callers fall back to 2-component decoding.
+  stim::DetectorErrorModel no_flag_dem(R"DEM(
+        error(0.01) D0
+        error(0.01) D1 L0
+        detector[{"measure_basis":"X"}](0, 0, 0) D0
+        detector[{"measure_basis":"Z"}](1, 0, 0) D1
+    )DEM");
+  EXPECT_TRUE(classify_detector_components_with_flags(no_flag_dem).detector_components.empty());
+}
+
+TEST(DemDecompositionTest, DisjointKTwoSidedFlagConditioningAndAutoCausalOrder) {
+  // D0 = X_stab (label 2), D1 = Z_flag (label 1), D2/D3 = Z_stab (label 3).
+  // Hook error (D1, D2, D3, L0) only occurs with Z_flag D1.
+  // Mixed error (D0, D1, D2, D3, L0) touches X_stab, Z_flag, and Z_stab.
+  // Unflagged Y error (D0, D2) touches X_stab and Z_stab without Z_flag.
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.02) D0
+        error(0.02) D1
+        error(0.02) D2
+        error(0.02) D3 L0
+        error(0.01) D1 D2 D3 L0
+        error(0.005) D0 D1 D2 D3 L0
+        error(0.01) D0 D2
+        detector[{"measure_basis":"X","is_flag":false}] D0
+        detector[{"measure_basis":"Z","is_flag":true}] D1
+        detector[{"measure_basis":"Z","is_flag":false}] D2
+        detector[{"measure_basis":"Z","is_flag":false}] D3
+    )DEM");
+
+  auto prep = prepare_disjoint_component_dem(
+      dem, /*detector_components=*/{2, 1, 3, 3}, /*component_order=*/{},
+      /*flag_components=*/{1}, /*suppressed_prob=*/1e-6, /*compact_local_ids=*/true);
+
+  // Automatic causal order: flags (1) -> non-obs stab (2) -> obs stab (3).
+  EXPECT_EQ(prep.num_components, 3);
+  EXPECT_EQ(prep.assignment_labels, (std::vector<int>{1, 2, 3}));
+  EXPECT_EQ(prep.is_flag, (std::vector<bool>{true, false, false}));
+  EXPECT_EQ(prep.affects_observable, (std::vector<bool>{false, false, true}));
+
+  // In Z_stab (exec idx 2), the flag-only hook mechanism {local 0, local 1} (global D2, D3)
+  // must be suppressed to 1e-6.
+  bool found_suppressed_hook = false;
+  for (const auto& inst : prep.component_dems[2].flattened().instructions) {
+    if (inst.type != stim::DemInstructionType::DEM_ERROR) continue;
+    std::vector<uint64_t> dets;
+    for (const auto& t : inst.target_data) {
+      if (t.is_relative_detector_id()) dets.push_back(t.val());
+    }
+    if (dets == std::vector<uint64_t>({0, 1})) {
+      found_suppressed_hook = true;
+      EXPECT_NEAR(inst.arg_data[0], 1e-6, 1e-12);
+    }
+  }
+  EXPECT_TRUE(found_suppressed_hook);
+
+  // Check edges: Z_flag (0) -> Z_stab (2) must unlock {D2, D3}, whereas
+  // X_stab (1) -> Z_stab (2) must exclude Z_flag-guarded {D2, D3} and only
+  // transfer unflagged {D2}.
+  bool flag_unlocks_hook = false;
+  bool xstab_leaks_hook = false;
+  bool xstab_reweights_unflagged = false;
+  for (const auto& edge : prep.reweight_edges) {
+    if (edge.source_component == 0 && edge.target_component == 2) {
+      for (const auto& tr : edge.transfers) {
+        if (tr.target_global_detectors == std::vector<uint32_t>({2, 3})) {
+          flag_unlocks_hook = true;
+          EXPECT_GT(tr.conditional_probability, 0.1);
+        }
+      }
+    }
+    if (edge.source_component == 1 && edge.target_component == 2) {
+      for (const auto& tr : edge.transfers) {
+        if (tr.target_global_detectors == std::vector<uint32_t>({2, 3})) {
+          xstab_leaks_hook = true;
+        }
+        if (tr.target_global_detectors == std::vector<uint32_t>({2})) {
+          xstab_reweights_unflagged = true;
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(flag_unlocks_hook);
+  EXPECT_FALSE(xstab_leaks_hook);
+  EXPECT_TRUE(xstab_reweights_unflagged);
+}
+
+TEST(DemDecompositionTest, DisjointKValidatesInputs) {
+  stim::DetectorErrorModel dem("error(0.1) D0\nerror(0.1) D1\nerror(0.1) D2 L0");
+  EXPECT_THROW(prepare_disjoint_component_dem(dem, {0, 1, 2}, {0, 1}), std::invalid_argument);
+  EXPECT_THROW(prepare_disjoint_component_dem(dem, {0, 1, 2}, {0, 1, 9}), std::invalid_argument);
+  EXPECT_THROW(prepare_disjoint_component_dem(dem, {0, 1, 2}, {}, {9}), std::invalid_argument);
+  EXPECT_THROW(prepare_disjoint_component_dem(dem, {0, 1, 2}, {}, {0}, 0.0), std::invalid_argument);
+  EXPECT_THROW(prepare_disjoint_component_dem(dem, {0, 1, 2}, {}, {0}, 0.5), std::invalid_argument);
+}
+
 }  // namespace
 }  // namespace tesseract_decoder
