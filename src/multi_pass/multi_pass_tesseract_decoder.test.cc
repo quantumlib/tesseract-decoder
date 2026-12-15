@@ -501,5 +501,21 @@ TEST(MultiPassTesseractDecoderTest, BasisAndFlagClassifiesChromobiusFourthCoordi
   EXPECT_TRUE(decoder.decode_result({0, 2, 3}).predictions.empty());
 }
 
+TEST(MultiPassTesseractDecoderTest, DisjointKRejectsStaticStrategy) {
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.01) D0
+        error(0.01) D1
+        error(0.01) D2 L0
+        detector(0, 0, 0, 6) D0
+        detector(1, 0, 0, 0) D1
+        detector(2, 0, 0, 3) D2
+    )DEM");
+  MultiPassTesseractConfig cfg;
+  cfg.component_config.dem = dem;
+  cfg.multipass_decomposition = MultipassDecomposition::kBasisAndFlag;
+  cfg.strategy = SchedulingStrategy::Static;
+  EXPECT_THROW(MultiPassTesseractDecoder decoder(cfg), std::invalid_argument);
+}
+
 }  // namespace
 }  // namespace tesseract_decoder

@@ -103,6 +103,26 @@ struct TesseractBpSinterDecoder {
   py::object flag_components = py::none();
   double suppressed_prob = 1e-6;
 
+  static void validate_multipass_options(
+      tesseract_decoder::MultipassDecomposition multipass_decomposition,
+      const py::object& detector_classifier, const py::object& component_order,
+      const py::object& flag_components, bool multipass_enabled) {
+    if (multipass_decomposition == tesseract_decoder::MultipassDecomposition::kBasisAndFlag &&
+        !detector_classifier.is_none()) {
+      throw std::invalid_argument(
+          "multipass_decomposition='basis-and-flag' cannot be combined with detector_classifier.");
+    }
+    const bool has_custom_disjoint =
+        (multipass_decomposition == tesseract_decoder::MultipassDecomposition::kBasisAndFlag) ||
+        !detector_classifier.is_none() || !component_order.is_none() ||
+        !flag_components.is_none();
+    if (!multipass_enabled && has_custom_disjoint) {
+      throw std::invalid_argument(
+          "multipass_decomposition='basis-and-flag', detector_classifier, component_order, and "
+          "flag_components require use_multipass=True.");
+    }
+  }
+
   TesseractBpSinterDecoder() = default;
   TesseractBpSinterDecoder(const BPParams& p, std::optional<int> order = std::nullopt,
                            std::optional<int> weight = std::nullopt, bool osd = true,
@@ -129,12 +149,9 @@ struct TesseractBpSinterDecoder {
         (multipass_decomposition == tesseract_decoder::MultipassDecomposition::kBasisAndFlag) ||
         !detector_classifier.is_none() || !component_order.is_none() ||
         !flag_components.is_none();
-    if (multipass.has_value() && !*multipass && has_custom_disjoint) {
-      throw std::invalid_argument(
-          "multipass_decomposition='basis-and-flag', detector_classifier, component_order, and "
-          "flag_components require use_multipass=True.");
-    }
     use_multipass = multipass.value_or(has_custom_disjoint ? true : DEFAULT_MULTIPASS);
+    validate_multipass_options(multipass_decomposition, detector_classifier, component_order,
+                               flag_components, use_multipass);
   }
 
   static TesseractBpSinterDecoder BpOsd(size_t max_iter = DEFAULT_MAX_ITER) {
@@ -173,15 +190,8 @@ struct TesseractBpSinterDecoder {
         tesseract_decoder::parse_py_object<stim::DetectorErrorModel>(dem);
     const BPParams eff = effective_params();
 
-    const bool has_custom_disjoint =
-        (multipass_decomposition == tesseract_decoder::MultipassDecomposition::kBasisAndFlag) ||
-        !detector_classifier.is_none() || !component_order.is_none() ||
-        !flag_components.is_none();
-    if (has_custom_disjoint && !use_multipass) {
-      throw std::invalid_argument(
-          "multipass_decomposition='basis-and-flag', detector_classifier, component_order, and "
-          "flag_components require use_multipass=True.");
-    }
+    validate_multipass_options(multipass_decomposition, detector_classifier, component_order,
+                               flag_components, use_multipass);
 
     if (use_multipass) {
       MultiPassBpConfig mp_config;

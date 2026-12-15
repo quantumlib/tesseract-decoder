@@ -162,5 +162,32 @@ TEST(MultiPassBpDecoderTest, BasisAndFlagClassifiesChromobiusFourthCoordinateFla
   EXPECT_EQ(decoder.decode({0, 2, 3})[0], 0);
 }
 
+TEST(MultiPassBpDecoderTest, BasisModeSplitsFlagCoupledChromobiusCoordsIntoTwoComponents) {
+  // When >2 Union-Find components remain and coordinates use Chromobius 0..11 encoding,
+  // default kBasis mode must split into X (0..2, 9..11) and Z (3..5, 6..8) instead of parity.
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.01) D0
+        error(0.01) D1
+        error(0.01) D2
+        error(0.01) D3 L0
+        error(0.01) D0 D2
+        error(0.01) D1 D3 L0
+        error(0.02) D0 D1 D2 D3 L0
+        detector(0, 0, 0, 9) D0
+        detector(1, 0, 0, 6) D1
+        detector(2, 0, 0, 0) D2
+        detector(3, 0, 0, 3) D3
+    )DEM");
+
+  MultiPassBpConfig cfg;
+  cfg.params = BPParams::Osd(20, 10, 2);
+  cfg.multipass_decomposition = tesseract_decoder::MultipassDecomposition::kBasis;
+  MultiPassBpDecoder decoder(dem, cfg);
+
+  EXPECT_EQ(decoder.num_components(), 2);
+  EXPECT_EQ(decoder.pass_schedule().size(), 2);
+  EXPECT_EQ(decoder.global_det_to_comp_id(), (std::vector<int>{0, 1, 0, 1}));
+}
+
 }  // namespace
 }  // namespace bp

@@ -86,12 +86,14 @@ struct MultiPassExecutionPlan {
 };
 
 /**
- * Decodes a detector error model by splitting it into exactly two detector components.
+ * Decodes a detector error model by partitioning its detectors into two or more disjoint
+ * components.
  *
- * One or two passes are supported. `detector_components[d]` assigns detector Dd to a component.
- * Every assignment must be nonnegative, and exactly two distinct labels must be present.
- * Two-pass reweighting requires `component_config.merge_errors=true`; one-pass decoding also
- * supports unmerged error mechanisms.
+ * In two-component basis mode, one or two passes are supported (`Static` or `Causal` scheduling);
+ * two-pass reweighting requires `component_config.merge_errors=true`. When
+ * `multipass_decomposition` is `kBasisAndFlag` or custom `K >= 2` components / `flag_components` /
+ * `component_order` are supplied, detectors are decoded along a `K`-pass causal forward DAG with
+ * two-sided flag conditioning (`component_config.merge_errors=true`).
  */
 class MultiPassTesseractDecoder : public Decoder {
  public:

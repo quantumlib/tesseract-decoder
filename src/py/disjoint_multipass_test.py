@@ -321,3 +321,38 @@ def test_bp_cli_and_sinter_multipass_default_and_decomposition_validation(tmp_pa
         )
     with pytest.raises(ValueError):
         MultiPassSinterDecoder(multipass_decomposition="bad-mode")
+    with pytest.raises(ValueError):
+        MultiPassSinterDecoder(
+            multipass_decomposition="basis-and-flag",
+            detector_basis_classifier=lambda i, c, t: "X",
+        )
+    with pytest.raises(ValueError):
+        MultiPassSinterDecoder(
+            multipass_decomposition="basis-and-flag",
+            detector_classifier=lambda i, c, t: 0,
+        )
+    with pytest.raises(ValueError):
+        MultiPassSinterDecoder(
+            multipass_decomposition="basis-and-flag",
+            strategy=tesseract_decoder.SchedulingStrategy.Static,
+        )
+    with pytest.raises(ValueError):
+        tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
+            multipass_decomposition="basis-and-flag",
+            detector_classifier=classify_bell_flagged_coord3,
+        )
+
+    # Verify default basis mode (--multipass) splits Bell-flagged d=5 into K=2 X/Z components.
+    d5_dem = stim.Circuit.from_file(
+        str(EXAMPLES_DIR / "bell_flagged_color_d5.stim")
+    ).detector_error_model()
+    k2_dec = tesseract_decoder.bp.MultiPassBpDecoder(
+        d5_dem,
+        tesseract_decoder.bp.MultiPassBpConfig(
+            params=tesseract_decoder.bp.BPParams.Osd(20, 10, 2),
+            multipass_decomposition="basis",
+        ),
+    )
+    assert k2_dec.num_components == 2
+    assert len(k2_dec.pass_schedule) == 2
+    assert len(set(k2_dec.global_det_to_comp_id)) == 2

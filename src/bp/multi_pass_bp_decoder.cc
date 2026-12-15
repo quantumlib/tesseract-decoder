@@ -43,21 +43,11 @@ std::vector<int> classify_detector_components(const stim::DetectorErrorModel& de
       all_have_basis_tags = false;
       break;
     }
-    nlohmann::json meta = nlohmann::json::parse(inst.tag, nullptr, false);
-    if (meta.is_discarded() || !meta.is_object()) {
-      all_have_basis_tags = false;
-      break;
-    }
-    const auto& obj = (meta.contains("md") && meta["md"].is_object()) ? meta["md"] : meta;
-    std::string basis =
-        (obj.contains("measure_basis") && obj["measure_basis"].is_string())
-            ? obj["measure_basis"].get<std::string>()
-            : ((obj.contains("basis") && obj["basis"].is_string()) ? obj["basis"].get<std::string>()
-                                                                   : "");
+    auto parsed = tesseract_decoder::parse_detector_tag(inst.tag);
     size_t det = inst.target_data[0].val();
-    if (basis == "X" || basis == "Z") {
+    if (parsed.has_basis) {
       if (detector_components[det] < 0) tagged_count++;
-      detector_components[det] = (basis == "X") ? 0 : 1;
+      detector_components[det] = parsed.is_x_basis ? 0 : 1;
     } else {
       all_have_basis_tags = false;
       break;
@@ -158,6 +148,24 @@ std::vector<int> classify_detector_components(const stim::DetectorErrorModel& de
       detector_components[d] = det_active[d] ? comp_map[find_root(d)] : 0;
     }
     return detector_components;
+  }
+
+  // Collapse Chromobius 0..11 flag-coupled coordinates into 2 X/Z basis components ({0,2}->0,
+  // {1,3}->1) before giving up at comp_map.size() <= 1, since Bell-pair hook errors merge X and Z.
+  auto fc = tesseract_decoder::classify_detector_components_with_flags(dem);
+  if (!fc.detector_components.empty()) {
+    bool has_x = false;
+    bool has_z = false;
+    for (size_t d = 0; d < num_detectors; ++d) {
+      const int lbl = fc.detector_components[d];
+      const bool is_z = (lbl == 1 || lbl == 3);
+      detector_components[d] = is_z ? 1 : 0;
+      if (is_z)
+        has_z = true;
+      else
+        has_x = true;
+    }
+    if (has_x && has_z) return detector_components;
   }
   if (comp_map.size() <= 1) return std::vector<int>(num_detectors, 0);
 

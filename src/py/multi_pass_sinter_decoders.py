@@ -197,6 +197,28 @@ class MultiPassSinterDecoder(sinter.Decoder):
         self._multipass_decomposition = _normalize_multipass_decomposition(
             multipass_decomposition
         )
+        if (
+            self._multipass_decomposition
+            == _core.MultipassDecomposition.BasisAndFlag
+            and (
+                detector_basis_classifier is not None
+                or detector_classifier is not None
+            )
+        ):
+            raise ValueError(
+                "multipass_decomposition='basis-and-flag' cannot be combined with "
+                "detector_basis_classifier or detector_classifier."
+            )
+        if strategy == _core.SchedulingStrategy.Static and (
+            self._multipass_decomposition
+            == _core.MultipassDecomposition.BasisAndFlag
+            or component_classifier is not None
+            or component_order is not None
+            or flag_components is not None
+        ):
+            raise ValueError(
+                "Disjoint K-component multi-pass decoding requires SchedulingStrategy.Causal."
+            )
         self.component_classifier = component_classifier
         self.component_order = list(component_order) if component_order is not None else None
         self.flag_components = list(flag_components) if flag_components is not None else None

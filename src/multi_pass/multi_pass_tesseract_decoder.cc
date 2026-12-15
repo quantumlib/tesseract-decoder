@@ -233,6 +233,10 @@ void MultiPassTesseractDecoder::initialize_disjoint_k(const stim::DetectorErrorM
                                                       const std::vector<int>& flag_components,
                                                       double suppressed_prob,
                                                       const TesseractConfig& base_config) {
+  if (strategy == SchedulingStrategy::Static) {
+    throw std::invalid_argument(
+        "Disjoint K-component multi-pass decoding requires SchedulingStrategy::Causal.");
+  }
   DisjointComponentDem prepared = prepare_disjoint_component_dem(
       dem, detector_components, component_order, flag_components, suppressed_prob,
       /*compact_local_ids=*/false);

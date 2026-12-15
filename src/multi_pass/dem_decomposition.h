@@ -41,6 +41,17 @@ struct TwoComponentDem {
   std::array<stim::DetectorErrorModel, 2> component_dems;
 };
 
+struct ParsedDetectorTag {
+  bool has_basis = false;
+  bool is_x_basis = false;
+  bool has_is_flag = false;
+  bool is_flag = false;
+};
+
+// Parses JSON detector tags using canonical precedence:
+// measure_basis > md.measure_basis > basis > md.basis, and is_flag > md.is_flag.
+ParsedDetectorTag parse_detector_tag(std::string_view tag);
+
 struct FlagClassification {
   // Empty when the DEM lacks basis tags or has no flag detectors.
   std::vector<int> detector_components;

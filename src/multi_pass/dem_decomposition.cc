@@ -358,34 +358,13 @@ constexpr double kMinProjectedProb = 1e-12;
 constexpr double kMaxProjectedProb = 0.499999;
 constexpr double kMaxConditionalProb = 0.499;
 
-struct ParsedDetectorTag {
-  bool has_basis = false;
-  bool is_x_basis = false;
-  bool has_is_flag = false;
-  bool is_flag = false;
-};
-
-ParsedDetectorTag parse_detector_tag(const std::string& tag) {
-  ParsedDetectorTag out;
-  if (tag.empty()) return out;
-  nlohmann::json meta = nlohmann::json::parse(tag, nullptr, false);
-  if (meta.is_discarded() || !meta.is_object()) return out;
-  const auto& obj = (meta.contains("md") && meta["md"].is_object()) ? meta["md"] : meta;
-  std::string basis;
-  if (obj.contains("measure_basis") && obj["measure_basis"].is_string()) {
-    basis = obj["measure_basis"].get<std::string>();
-  } else if (obj.contains("basis") && obj["basis"].is_string()) {
-    basis = obj["basis"].get<std::string>();
-  }
-  if (basis == "X" || basis == "Z") {
-    out.has_basis = true;
-    out.is_x_basis = (basis == "X");
-  }
-  if (obj.contains("is_flag") && obj["is_flag"].is_boolean()) {
-    out.has_is_flag = true;
-    out.is_flag = obj["is_flag"].get<bool>();
-  }
-  return out;
+bool pick_basis_field(const nlohmann::json& obj, const char* key, ParsedDetectorTag& out) {
+  if (out.has_basis || !obj.contains(key) || !obj[key].is_string()) return false;
+  const std::string basis = obj[key].get<std::string>();
+  if (basis != "X" && basis != "Z") return false;
+  out.has_basis = true;
+  out.is_x_basis = (basis == "X");
+  return true;
 }
 
 int chromobius_coord_component(const std::vector<double>& coords) {
@@ -444,6 +423,29 @@ std::vector<uint32_t> reduce_sorted_xor(std::vector<uint32_t> items) {
 }
 
 }  // namespace
+
+ParsedDetectorTag parse_detector_tag(std::string_view tag) {
+  ParsedDetectorTag out;
+  if (tag.empty()) return out;
+  nlohmann::json meta = nlohmann::json::parse(tag.begin(), tag.end(), nullptr, false);
+  if (meta.is_discarded() || !meta.is_object()) return out;
+  const nlohmann::json* md =
+      (meta.contains("md") && meta["md"].is_object()) ? &meta["md"] : nullptr;
+  if (!pick_basis_field(meta, "measure_basis", out) && md) {
+    pick_basis_field(*md, "measure_basis", out);
+  }
+  if (!out.has_basis && !pick_basis_field(meta, "basis", out) && md) {
+    pick_basis_field(*md, "basis", out);
+  }
+  if (meta.contains("is_flag") && meta["is_flag"].is_boolean()) {
+    out.has_is_flag = true;
+    out.is_flag = meta["is_flag"].get<bool>();
+  } else if (md && md->contains("is_flag") && md->at("is_flag").is_boolean()) {
+    out.has_is_flag = true;
+    out.is_flag = md->at("is_flag").get<bool>();
+  }
+  return out;
+}
 
 FlagClassification classify_detector_components_with_flags(const stim::DetectorErrorModel& dem) {
   stim::DetectorErrorModel flattened = dem.flattened();
@@ -708,7 +710,6 @@ DisjointComponentDem prepare_disjoint_component_dem(
     const auto& owned_obs = owned_obs_by_label[ordered_labels[c]];
 
     std::map<SymptomKey, double> base_bucket;
-    std::map<SymptomKey, double> cond_bucket;
     std::vector<SymptomKey> seen_order;
     std::set<SymptomKey> seen_set;
 
@@ -732,9 +733,9 @@ DisjointComponentDem prepare_disjoint_component_dem(
       }
       SymptomKey key{std::move(proj_global), std::move(proj_obs)};
       if (seen_set.insert(key).second) seen_order.push_back(key);
+      if (touches_flag) continue;
 
-      auto& bucket = touches_flag ? cond_bucket : base_bucket;
-      double& slot = bucket[key];
+      double& slot = base_bucket[key];
       slot = prob_xor_disjoint(slot, e.p);
     }
 
@@ -770,6 +771,11 @@ DisjointComponentDem prepare_disjoint_component_dem(
         if (inst.type == stim::DemInstructionType::DEM_DETECTOR) {
           out_dem.append_dem_instruction(inst);
         }
+      }
+    }
+    for (const auto& inst : flattened.instructions) {
+      if (inst.type == stim::DemInstructionType::DEM_LOGICAL_OBSERVABLE) {
+        out_dem.append_dem_instruction(inst);
       }
     }
   }

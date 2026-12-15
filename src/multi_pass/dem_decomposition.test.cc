@@ -437,5 +437,44 @@ TEST(DemDecompositionTest, DisjointKValidatesInputs) {
   EXPECT_THROW(prepare_disjoint_component_dem(dem, {0, 1, 2}, {}, {0}, 0.5), std::invalid_argument);
 }
 
+TEST(DemDecompositionTest, ParseDetectorTagRespectsTopLevelAndMdPrecedence) {
+  auto both = parse_detector_tag(
+      R"({"measure_basis":"X","is_flag":true,"md":{"measure_basis":"Z","is_flag":false}})");
+  EXPECT_TRUE(both.has_basis);
+  EXPECT_TRUE(both.is_x_basis);
+  EXPECT_TRUE(both.has_is_flag);
+  EXPECT_TRUE(both.is_flag);
+
+  auto mixed = parse_detector_tag(R"({"measure_basis":"X","md":{"is_flag":true}})");
+  EXPECT_TRUE(mixed.has_basis);
+  EXPECT_TRUE(mixed.is_x_basis);
+  EXPECT_TRUE(mixed.has_is_flag);
+  EXPECT_TRUE(mixed.is_flag);
+
+  auto fallback_md = parse_detector_tag(R"({"md":{"basis":"Z","is_flag":false}})");
+  EXPECT_TRUE(fallback_md.has_basis);
+  EXPECT_FALSE(fallback_md.is_x_basis);
+  EXPECT_TRUE(fallback_md.has_is_flag);
+  EXPECT_FALSE(fallback_md.is_flag);
+}
+
+TEST(DemDecompositionTest, PrepareDisjointPreservesTrailingLogicalObservableDeclarations) {
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.01) D0 L0
+        error(0.01) D1
+        error(0.01) D2
+        logical_observable L2
+        detector[{"measure_basis":"Z","is_flag":true}] D0
+        detector[{"measure_basis":"X","is_flag":false}] D1
+        detector[{"measure_basis":"Z","is_flag":false}] D2
+    )DEM");
+  for (bool compact : {true, false}) {
+    auto prep = prepare_disjoint_component_dem(dem, {0, 1, 2}, {}, {0}, 1e-6, compact);
+    for (size_t c = 0; c < prep.num_components; ++c) {
+      EXPECT_EQ(prep.component_dems[c].count_observables(), 3u);
+    }
+  }
+}
+
 }  // namespace
 }  // namespace tesseract_decoder
