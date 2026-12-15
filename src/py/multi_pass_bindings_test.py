@@ -151,6 +151,41 @@ def test_zero_configuration_uses_chromobius_fourth_coordinate_adapter():
         """
     )
     MultiPassSinterDecoder().compile_decoder_for_dem(dem=dem)
+    MultiPassSinterDecoder(multipass_decomposition="basis-and-flag").compile_decoder_for_dem(
+        dem=dem
+    )
+
+
+def test_multipass_decomposition_accepts_enum_and_strings():
+    flagged_dem = stim.DetectorErrorModel(
+        """
+        error(0.01) D0
+        error(0.01) D1
+        error(0.01) D2
+        error(0.01) D3 L0
+        error(0.02) D0 D2 D3
+        detector(0, 0, 0, 6) D0
+        detector(1, 0, 0, 0) D1
+        detector(2, 0, 0, 3) D2
+        detector(3, 0, 0, 4) D3
+        """
+    )
+    for mode in (
+        "basis-and-flag",
+        "basis_and_flag",
+        tesseract_decoder.MultipassDecomposition.BasisAndFlag,
+    ):
+        dec = MultiPassSinterDecoder(multipass_decomposition=mode)
+        assert dec.multipass_decomposition == tesseract_decoder.MultipassDecomposition.BasisAndFlag
+        compiled = dec.compile_decoder_for_dem(dem=flagged_dem)
+        preds = compiled.decode_shots_bit_packed(
+            bit_packed_detection_event_data=np.array([[0b1100], [0b1101]], dtype=np.uint8)
+        )
+        assert preds[0, 0] == 1
+        assert preds[1, 0] == 0
+
+    with pytest.raises(ValueError, match="multipass_decomposition"):
+        MultiPassSinterDecoder(multipass_decomposition="invalid")
 
 
 @pytest.mark.parametrize(

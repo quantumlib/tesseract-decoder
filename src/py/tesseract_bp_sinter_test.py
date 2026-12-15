@@ -1,6 +1,7 @@
 import pytest
 import numpy as np
 import stim
+import tesseract_decoder
 from tesseract_decoder import bp, bp_sinter_compat
 
 def test_bp_standalone():
@@ -229,6 +230,20 @@ def test_sinter_decoder_osd_overrides_and_disable():
     mono = bp_sinter_compat.TesseractBpSinterDecoder(params, use_multipass=False, num_passes=1)
     assert not mono.use_multipass
     assert mono.num_passes == 1
+    assert mono.multipass_decomposition == tesseract_decoder.MultipassDecomposition.Basis
+
+    flagged = bp_sinter_compat.TesseractBpSinterDecoder(
+        params, multipass_decomposition="basis-and-flag"
+    )
+    assert flagged.use_multipass
+    assert flagged.multipass_decomposition == tesseract_decoder.MultipassDecomposition.BasisAndFlag
+
+    with pytest.raises(ValueError):
+        bp_sinter_compat.TesseractBpSinterDecoder(
+            params, use_multipass=False, multipass_decomposition="basis-and-flag"
+        )
+    with pytest.raises(ValueError):
+        bp_sinter_compat.TesseractBpSinterDecoder(params, multipass_decomposition="bad-mode")
 
 
 def test_sinter_decoder_disabled_osd_decodes():

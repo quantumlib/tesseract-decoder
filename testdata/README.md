@@ -31,8 +31,12 @@ r=11,d=11,p=0.0001,noise=si1000,c=surface_code_X,q=241,gates=cz.stim
 ```
 
 ### 2. `colorcodes/`
-Contains `.stim` files for color code memory protocols. The specific syndrome extraction circuit is the 'superdense' cycle from:
-Gidney, Craig, and Cody Jones. "New circuits and an open source decoder for the color code." arXiv preprint arXiv:2312.08813 (2023).
+Contains `.stim` files for color code memory protocols:
+- The `'midout'` and `'superdense'` syndrome extraction circuits (`c=midout_color_code_*`, `c=superdense_color_code_*`) from:
+  Gidney, Craig, and Cody Jones. "New circuits and an open source decoder for the color code." arXiv preprint arXiv:2312.08813 (2023).
+- Bell-flagged color code circuits (`c=bell_flagged_color_code_Z`, `gates=all`, `p=0.001`, `noise=uniform`) following:
+  Baireuther, P., Caio, M. D., Criger, B., Beenakker, C. W. J., and O'Brien, T. E. "Neural network decoder for topological color codes with circuit level noise." New J. Phys. 21, 013003 (2019),
+  generated from Oscar Higgott's construction in `quantumlib/chromobius#10`.
 The filenames encode parameters such as:
 - `r`: Number of rounds
 - `d`: Code distance

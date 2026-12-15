@@ -96,6 +96,8 @@ def main():
         output_dir,
         "--enum-class-locations",
         "DetectorOrderMethod:tesseract_decoder.utils",
+        "--enum-class-locations",
+        "MultipassDecomposition:tesseract_decoder",
     ]
 
     # Save and restore sys.argv since pybind11-stubgen uses argparse.

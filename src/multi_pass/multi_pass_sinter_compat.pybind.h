@@ -25,11 +25,24 @@
 #include <vector>
 
 #include "../sinter_compat.pybind.h"
+#include "dem_decomposition.h"
 #include "multi_pass_tesseract_decoder.h"
 
 namespace py = pybind11;
 
 namespace tesseract_decoder {
+
+inline MultipassDecomposition parse_py_multipass_decomposition(const py::object& obj) {
+  if (py::isinstance<MultipassDecomposition>(obj)) {
+    return obj.cast<MultipassDecomposition>();
+  }
+  if (py::isinstance<py::str>(obj)) {
+    return parse_multipass_decomposition(obj.cast<std::string>());
+  }
+  throw std::invalid_argument(
+      "Invalid multipass_decomposition; expected MultipassDecomposition or 'basis' / "
+      "'basis-and-flag'.");
+}
 
 struct MultiPassSinterCompiledDecoder {
   std::unique_ptr<MultiPassTesseractDecoder> decoder;
@@ -46,17 +59,21 @@ struct MultiPassSinterCompiledDecoder {
 
 MultiPassSinterCompiledDecoder compile_multi_pass_decoder_for_dem(
     const py::object& dem, const std::vector<int>& detector_components, size_t num_passes,
-    TesseractConfig base_config, SchedulingStrategy strategy, bool split_flags = false,
+    TesseractConfig base_config, SchedulingStrategy strategy,
+    const py::object& multipass_decomposition = py::none(),
     const std::vector<int>& component_order = {}, const std::vector<int>& flag_components = {},
     double suppressed_prob = 1e-6) {
   stim::DetectorErrorModel stim_dem(py::cast<std::string>(py::str(dem)).c_str());
   base_config.dem = stim_dem;
+  MultipassDecomposition decomp = multipass_decomposition.is_none()
+                                      ? MultipassDecomposition::kBasis
+                                      : parse_py_multipass_decomposition(multipass_decomposition);
   MultiPassTesseractConfig config{
       .component_config = std::move(base_config),
       .num_passes = num_passes,
       .detector_components = detector_components,
       .strategy = strategy,
-      .split_flags = split_flags,
+      .multipass_decomposition = decomp,
       .component_order = component_order,
       .flag_components = flag_components,
       .suppressed_prob = suppressed_prob,
@@ -75,6 +92,13 @@ void pybind_multi_pass_sinter_compat(py::module& m) {
       .value("Causal", SchedulingStrategy::Causal)
       .export_values();
 
+  py::enum_<MultipassDecomposition>(
+      m, "MultipassDecomposition",
+      "Multi-pass detector decomposition mode ('basis' or 'basis-and-flag').")
+      .value("Basis", MultipassDecomposition::kBasis)
+      .value("BasisAndFlag", MultipassDecomposition::kBasisAndFlag)
+      .export_values();
+
   // This type and its factory are implementation details. The supported Sinter
   // decoder is the pure-Python `multi_pass_sinter_decoders.MultiPassSinterDecoder`.
   py::class_<MultiPassSinterCompiledDecoder>(m, "_MultiPassSinterCompiledDecoder")
@@ -84,7 +108,8 @@ void pybind_multi_pass_sinter_compat(py::module& m) {
 
   m.def("_compile_multi_pass_decoder_for_dem", &compile_multi_pass_decoder_for_dem, py::kw_only(),
         py::arg("dem"), py::arg("detector_components"), py::arg("num_passes"),
-        py::arg("base_config"), py::arg("strategy"), py::arg("split_flags") = false,
+        py::arg("base_config"), py::arg("strategy"),
+        py::arg("multipass_decomposition") = MultipassDecomposition::kBasis,
         py::arg("component_order") = std::vector<int>(),
         py::arg("flag_components") = std::vector<int>(), py::arg("suppressed_prob") = 1e-6);
 }

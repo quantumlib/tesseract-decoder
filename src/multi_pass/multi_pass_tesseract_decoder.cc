@@ -201,7 +201,8 @@ MultiPassTesseractDecoder::MultiPassTesseractDecoder(MultiPassTesseractConfig co
   }
   std::vector<int> detector_components = std::move(config.detector_components);
   std::vector<int> flag_components = std::move(config.flag_components);
-  if (detector_components.empty() && config.split_flags) {
+  if (detector_components.empty() &&
+      config.multipass_decomposition == MultipassDecomposition::kBasisAndFlag) {
     auto fc = classify_detector_components_with_flags(config.component_config.dem);
     if (!fc.detector_components.empty()) {
       detector_components = std::move(fc.detector_components);

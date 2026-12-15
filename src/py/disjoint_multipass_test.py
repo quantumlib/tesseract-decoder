@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""End-to-end tests for disjoint K-component multi-pass decoding and --split-flags."""
+"""End-to-end tests for disjoint K-component multi-pass decoding and --multipass-decomposition."""
 
 import json
 import pathlib
@@ -25,14 +25,9 @@ import sinter
 import stim
 
 import tesseract_decoder
-from multi_pass_sinter_decoders import MultiPassSinterDecoder, classify_disjoint_components
-from flagged_color_code import (
-    classify_flagged_color_detector,
-    generate_flagged_color_code_circuit,
-)
-from heavy_hex_code import (
-    classify_heavy_hex_detector,
-    generate_heavy_hex_circuit,
+from multi_pass_sinter_decoders import (
+    MultiPassSinterDecoder,
+    classify_disjoint_components,
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -46,110 +41,110 @@ def _binary(name: str) -> pathlib.Path:
     raise FileNotFoundError(f"Could not locate {name} binary in runfiles.")
 
 
-def test_flagged_color_distance_and_python_4class_decoding():
-    circuit = generate_flagged_color_code_circuit(distance=3, rounds=3, p=0.001, basis="Z")
-    assert circuit.without_noise().detector_error_model().num_detectors == circuit.num_detectors
+def classify_bell_flagged_coord3(det_id: int, coords: tuple, tag: str) -> str:
+    """Picklable custom classifier for Chromobius PR #10 4th-coordinate encoding."""
+    del det_id, tag
+    code = int(coords[3])
+    if code <= 2:
+        return "X_stab"
+    if code <= 5:
+        return "Z_stab"
+    if code <= 8:
+        return "Z_flag"
+    return "X_flag"
+
+
+@pytest.mark.parametrize("distance", [3, 5])
+def test_bell_flagged_color_distance_and_python_4class_decoding(distance):
+    circuit = stim.Circuit.from_file(
+        str(EXAMPLES_DIR / f"bell_flagged_color_d{distance}.stim")
+    )
+    assert circuit.count_determined_measurements() == (
+        circuit.num_detectors + circuit.num_observables
+    )
     errs = circuit.search_for_undetectable_logical_errors(
         dont_explore_detection_event_sets_with_size_above=4,
-        dont_explore_edges_with_degree_above=6,
+        dont_explore_edges_with_degree_above=3,
         dont_explore_edges_increasing_symptom_degree=False,
     )
-    assert len(errs) == 3
+    assert len(errs) == distance
 
     dem = circuit.detector_error_model()
-    cfg = tesseract_decoder.bp.MultiPassBpConfig(split_flags=True)
-    dec = tesseract_decoder.bp.MultiPassBpDecoder(dem, cfg)
-    assert dec.num_components == 4
-    assert len(dec.pass_schedule) == 4
+    for mode in ("basis-and-flag", tesseract_decoder.MultipassDecomposition.BasisAndFlag):
+        cfg = tesseract_decoder.bp.MultiPassBpConfig(multipass_decomposition=mode)
+        assert (
+            cfg.multipass_decomposition
+            == tesseract_decoder.MultipassDecomposition.BasisAndFlag
+        )
+        dec = tesseract_decoder.bp.MultiPassBpDecoder(dem, cfg)
+        assert dec.num_components == 4
+        assert len(dec.pass_schedule) == 4
 
-    dets, obs = circuit.compile_detector_sampler(seed=7).sample(shots=256, separate_observables=True)
-    preds = dec.decode_batch(dets)
-    assert preds.shape == obs.shape
-    assert float(np.mean(np.any(preds != obs, axis=1))) < 0.05
+        dets, obs = circuit.compile_detector_sampler(seed=7 + distance).sample(
+            shots=256, separate_observables=True
+        )
+        preds = dec.decode_batch(dets)
+        assert preds.shape == obs.shape
+        assert float(np.mean(np.any(preds != obs, axis=1))) < 0.05
 
-    # Verify classify_disjoint_components maps tuple labels cleanly.
     comps, order, flags = classify_disjoint_components(
         dem,
-        classify_flagged_color_detector,
-        flag_components=[("X", True), ("Z", True)],
+        classify_bell_flagged_coord3,
+        flag_components=["X_flag", "Z_flag"],
     )
     assert len(comps) == dem.num_detectors
     assert order == []
     assert len(flags) == 2
 
 
-def test_heavy_hex_distance_and_python_3class_decoding():
-    circuit = generate_heavy_hex_circuit(distance=3, rounds=3, noise=0.001, basis="Z")
-    assert circuit.without_noise().detector_error_model().num_detectors == circuit.num_detectors
-    errs = circuit.search_for_undetectable_logical_errors(
-        dont_explore_detection_event_sets_with_size_above=4,
-        dont_explore_edges_with_degree_above=9999,
-        dont_explore_edges_increasing_symptom_degree=False,
-    )
-    assert len(errs) == 3
+def test_sinter_collect_multiprocessing_with_basis_and_flag_and_custom_classifier():
+    d3_circuit = stim.Circuit.from_file(str(EXAMPLES_DIR / "bell_flagged_color_d3.stim"))
+    d5_circuit = stim.Circuit.from_file(str(EXAMPLES_DIR / "bell_flagged_color_d5.stim"))
 
-    dem = circuit.detector_error_model(
-        decompose_errors=False,
-        flatten_loops=True,
-        allow_gauge_detectors=True,
-        approximate_disjoint_errors=True,
+    bp_auto_str = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
+        multipass_decomposition="basis-and-flag"
     )
-    cfg = tesseract_decoder.bp.MultiPassBpConfig(split_flags=True)
-    dec = tesseract_decoder.bp.MultiPassBpDecoder(dem, cfg)
-    assert dec.num_components == 3
-    assert len(dec.pass_schedule) == 3
-
-    dets, obs = circuit.compile_detector_sampler(seed=11).sample(
-        shots=256, separate_observables=True
+    bp_auto_enum = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
+        multipass_decomposition=tesseract_decoder.MultipassDecomposition.BasisAndFlag
     )
-    preds = dec.decode_batch(dets)
-    assert preds.shape == obs.shape
-    assert float(np.mean(np.any(preds != obs, axis=1))) < 0.05
-
-
-def test_sinter_collect_multiprocessing_with_split_flags_and_custom_classifier():
-    fc_circuit = generate_flagged_color_code_circuit(distance=3, rounds=3, p=0.001, basis="Z")
-    hh_circuit = generate_heavy_hex_circuit(distance=3, rounds=3, noise=0.001, basis="Z")
-
-    bp_auto = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(split_flags=True)
-    bp_custom_fc = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
-        detector_classifier=classify_flagged_color_detector,
-        flag_components=[("X", True), ("Z", True)],
+    bp_custom = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
+        detector_classifier=classify_bell_flagged_coord3,
+        flag_components=["X_flag", "Z_flag"],
     )
-    bp_custom_hh = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
-        detector_classifier=classify_heavy_hex_detector,
-        flag_components=["Z_flag"],
+    tess_auto = MultiPassSinterDecoder(
+        multipass_decomposition="basis-and-flag",
+        det_beam=10,
+        pqlimit=20_000,
     )
-    tess_auto = MultiPassSinterDecoder(split_flags=True, det_beam=10, pqlimit=20_000)
-    tess_custom_hh = MultiPassSinterDecoder(
-        component_classifier=classify_heavy_hex_detector,
-        flag_components=["Z_flag"],
+    tess_custom = MultiPassSinterDecoder(
+        component_classifier=classify_bell_flagged_coord3,
+        flag_components=["X_flag", "Z_flag"],
         det_beam=10,
         pqlimit=20_000,
     )
 
-    # Verify pickling explicitly before multiprocessing collection.
-    for dec in (bp_auto, bp_custom_fc, bp_custom_hh, tess_auto, tess_custom_hh):
-        assert pickle.loads(pickle.dumps(dec)) is not None
+    for dec in (bp_auto_str, bp_auto_enum, bp_custom, tess_auto, tess_custom):
+        restored = pickle.loads(pickle.dumps(dec))
+        assert restored is not None
 
     tasks = [
-        sinter.Task(circuit=fc_circuit, decoder="bp_auto"),
-        sinter.Task(circuit=fc_circuit, decoder="bp_custom_fc"),
-        sinter.Task(circuit=hh_circuit, decoder="bp_auto"),
-        sinter.Task(circuit=hh_circuit, decoder="bp_custom_hh"),
-        sinter.Task(circuit=hh_circuit, decoder="tess_auto"),
-        sinter.Task(circuit=hh_circuit, decoder="tess_custom_hh"),
+        sinter.Task(circuit=d3_circuit, decoder="bp_auto_str"),
+        sinter.Task(circuit=d3_circuit, decoder="bp_auto_enum"),
+        sinter.Task(circuit=d3_circuit, decoder="bp_custom"),
+        sinter.Task(circuit=d5_circuit, decoder="bp_auto_str"),
+        sinter.Task(circuit=d3_circuit, decoder="tess_auto"),
+        sinter.Task(circuit=d3_circuit, decoder="tess_custom"),
     ]
     results = sinter.collect(
         num_workers=2,
         tasks=tasks,
         max_shots=64,
         custom_decoders={
-            "bp_auto": bp_auto,
-            "bp_custom_fc": bp_custom_fc,
-            "bp_custom_hh": bp_custom_hh,
+            "bp_auto_str": bp_auto_str,
+            "bp_auto_enum": bp_auto_enum,
+            "bp_custom": bp_custom,
             "tess_auto": tess_auto,
-            "tess_custom_hh": tess_custom_hh,
+            "tess_custom": tess_custom,
         },
     )
     assert len(results) == len(tasks)
@@ -159,8 +154,13 @@ def test_sinter_collect_multiprocessing_with_split_flags_and_custom_classifier()
         assert r.errors <= 5
 
 
-@pytest.mark.parametrize("circuit_file", ["flagged_color_d5.stim", "heavy_hex_d5.stim"])
-def test_cli_split_flags_on_checked_in_d5_circuits(tmp_path, circuit_file):
+@pytest.mark.parametrize(
+    "circuit_file",
+    ["bell_flagged_color_d3.stim", "bell_flagged_color_d5.stim"],
+)
+def test_cli_multipass_decomposition_on_checked_in_bell_flagged_circuits(
+    tmp_path, circuit_file
+):
     circuit_path = EXAMPLES_DIR / circuit_file
     assert circuit_path.is_file()
 
@@ -170,7 +170,8 @@ def test_cli_split_flags_on_checked_in_d5_circuits(tmp_path, circuit_file):
             str(_binary("bp")),
             "--circuit",
             str(circuit_path),
-            "--split-flags",
+            "--multipass-decomposition",
+            "basis-and-flag",
             "--sample-num-shots",
             "128",
             "--sample-seed",
@@ -188,7 +189,7 @@ def test_cli_split_flags_on_checked_in_d5_circuits(tmp_path, circuit_file):
     assert st["num_shots"] == 128
     assert st["num_discards"] == 0
     assert st["config"]["multipass"] is True
-    assert st["config"]["split_flags"] is True
+    assert st["config"]["multipass_decomposition"] == "basis-and-flag"
     assert st["num_errors"] <= 10
 
     tess_stats = tmp_path / f"{circuit_file}_tess.json"
@@ -197,7 +198,8 @@ def test_cli_split_flags_on_checked_in_d5_circuits(tmp_path, circuit_file):
             str(_binary("tesseract")),
             "--circuit",
             str(circuit_path),
-            "--split-flags",
+            "--multipass-decomposition",
+            "basis-and-flag",
             "--beam",
             "12",
             "--pqlimit",
@@ -217,11 +219,13 @@ def test_cli_split_flags_on_checked_in_d5_circuits(tmp_path, circuit_file):
     )
     tst = json.loads(tess_stats.read_text())
     assert tst["num_shots"] == 16
+    assert tst["multipass"] is True
+    assert tst["multipass_decomposition"] == "basis-and-flag"
     assert tst["num_errors"] <= 3
 
 
-def test_bp_cli_and_sinter_multipass_default_matches_tesseract(tmp_path):
-    circuit_path = EXAMPLES_DIR / "heavy_hex_d5.stim"
+def test_bp_cli_and_sinter_multipass_default_and_decomposition_validation(tmp_path):
+    circuit_path = EXAMPLES_DIR / "bell_flagged_color_d5.stim"
 
     default_stats = tmp_path / "bp_default.json"
     subprocess.run(
@@ -244,7 +248,7 @@ def test_bp_cli_and_sinter_multipass_default_matches_tesseract(tmp_path):
     )
     dst = json.loads(default_stats.read_text())
     assert dst["config"]["multipass"] is False
-    assert dst["config"]["split_flags"] is False
+    assert dst["config"]["multipass_decomposition"] == "basis"
 
     mp_stats = tmp_path / "bp_mp.json"
     subprocess.run(
@@ -268,9 +272,13 @@ def test_bp_cli_and_sinter_multipass_default_matches_tesseract(tmp_path):
     )
     mst = json.loads(mp_stats.read_text())
     assert mst["config"]["multipass"] is True
-    assert mst["config"]["split_flags"] is False
+    assert mst["config"]["multipass_decomposition"] == "basis"
 
-    for bad_flags in (["--split-flags", "--no-multipass"], ["--no-multipass", "--split-flags"]):
+    for bad_flags in (
+        ["--multipass-decomposition", "basis-and-flag", "--no-multipass"],
+        ["--no-multipass", "--multipass-decomposition", "basis-and-flag"],
+        ["--multipass-decomposition", "invalid"],
+    ):
         proc = subprocess.run(
             [
                 str(_binary("bp")),
@@ -289,14 +297,27 @@ def test_bp_cli_and_sinter_multipass_default_matches_tesseract(tmp_path):
 
     default_dec = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder()
     assert default_dec.use_multipass is False
+    assert (
+        default_dec.multipass_decomposition
+        == tesseract_decoder.MultipassDecomposition.Basis
+    )
     assert tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
-        split_flags=True
+        multipass_decomposition="basis-and-flag"
     ).use_multipass is True
     assert tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
-        detector_classifier=classify_heavy_hex_detector,
-        flag_components=["Z_flag"],
+        multipass_decomposition="basis_and_flag"
+    ).use_multipass is True
+    assert tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
+        detector_classifier=classify_bell_flagged_coord3,
+        flag_components=["X_flag", "Z_flag"],
     ).use_multipass is True
     with pytest.raises(ValueError):
         tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
-            use_multipass=False, split_flags=True
+            use_multipass=False, multipass_decomposition="basis-and-flag"
         )
+    with pytest.raises(ValueError):
+        tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
+            multipass_decomposition="bad-mode"
+        )
+    with pytest.raises(ValueError):
+        MultiPassSinterDecoder(multipass_decomposition="bad-mode")

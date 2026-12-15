@@ -331,11 +331,96 @@ stim::DetectorErrorModel decompose_errors_using_detector_assignment(
   return decompose_flattened_dem(flattened, normalized.detector_components);
 }
 
+MultipassDecomposition parse_multipass_decomposition(std::string_view value) {
+  if (value == "basis") {
+    return MultipassDecomposition::kBasis;
+  }
+  if (value == "basis-and-flag" || value == "basis_and_flag") {
+    return MultipassDecomposition::kBasisAndFlag;
+  }
+  throw std::invalid_argument("Invalid multipass decomposition '" + std::string(value) +
+                              "'; expected 'basis' or 'basis-and-flag'.");
+}
+
+const char* multipass_decomposition_name(MultipassDecomposition mode) {
+  switch (mode) {
+    case MultipassDecomposition::kBasis:
+      return "basis";
+    case MultipassDecomposition::kBasisAndFlag:
+      return "basis-and-flag";
+  }
+  throw std::invalid_argument("Invalid multipass decomposition.");
+}
+
 namespace {
 
 constexpr double kMinProjectedProb = 1e-12;
 constexpr double kMaxProjectedProb = 0.499999;
 constexpr double kMaxConditionalProb = 0.499;
+
+struct ParsedDetectorTag {
+  bool has_basis = false;
+  bool is_x_basis = false;
+  bool has_is_flag = false;
+  bool is_flag = false;
+};
+
+ParsedDetectorTag parse_detector_tag(const std::string& tag) {
+  ParsedDetectorTag out;
+  if (tag.empty()) return out;
+  nlohmann::json meta = nlohmann::json::parse(tag, nullptr, false);
+  if (meta.is_discarded() || !meta.is_object()) return out;
+  const auto& obj = (meta.contains("md") && meta["md"].is_object()) ? meta["md"] : meta;
+  std::string basis;
+  if (obj.contains("measure_basis") && obj["measure_basis"].is_string()) {
+    basis = obj["measure_basis"].get<std::string>();
+  } else if (obj.contains("basis") && obj["basis"].is_string()) {
+    basis = obj["basis"].get<std::string>();
+  }
+  if (basis == "X" || basis == "Z") {
+    out.has_basis = true;
+    out.is_x_basis = (basis == "X");
+  }
+  if (obj.contains("is_flag") && obj["is_flag"].is_boolean()) {
+    out.has_is_flag = true;
+    out.is_flag = obj["is_flag"].get<bool>();
+  }
+  return out;
+}
+
+int chromobius_coord_component(const std::vector<double>& coords) {
+  if (coords.size() < 4) return -1;
+  const double c3 = coords[3];
+  if (!std::isfinite(c3) || std::floor(c3) != c3 || c3 < 0.0 || c3 > 11.0) return -1;
+  const int code = static_cast<int>(c3);
+  if (code <= 2) return 2;  // X_stab
+  if (code <= 5) return 3;  // Z_stab
+  if (code <= 8) return 1;  // Z_flag
+  return 0;                 // X_flag
+}
+
+bool has_nonzero_fifth_coord(const std::vector<double>& coords) {
+  return coords.size() >= 5 && std::isfinite(coords[4]) && std::lround(coords[4]) != 0;
+}
+
+FlagClassification finalize_flag_classification(std::vector<int> comps) {
+  if (comps.empty()) return {};
+  bool has_x_flag = false;
+  bool has_z_flag = false;
+  std::set<int> unique_labels;
+  for (int label : comps) {
+    if (label < 0) return {};
+    if (label == 0) has_x_flag = true;
+    if (label == 1) has_z_flag = true;
+    unique_labels.insert(label);
+  }
+  if ((!has_x_flag && !has_z_flag) || unique_labels.size() < 2) return {};
+  FlagClassification out;
+  out.detector_components = std::move(comps);
+  if (has_x_flag) out.flag_components.push_back(0);
+  if (has_z_flag) out.flag_components.push_back(1);
+  return out;
+}
 
 double prob_xor_disjoint(double p1, double p2) {
   return p1 + p2 - 2.0 * p1 * p2;
@@ -369,56 +454,66 @@ FlagClassification classify_detector_components_with_flags(const stim::DetectorE
   for (size_t d = 0; d < num_detectors; ++d) all_dets.insert(d);
   auto coords_map = dem.get_detector_coordinates(all_dets);
 
-  std::vector<int> comps(num_detectors, -1);
-  size_t tagged_count = 0;
-  bool has_x_flag = false;
-  bool has_z_flag = false;
-
+  std::vector<bool> has_det_inst(num_detectors, false);
+  std::vector<std::string> det_tags(num_detectors);
   for (const stim::DemInstruction& inst : flattened.instructions) {
     if (inst.type != stim::DemInstructionType::DEM_DETECTOR) continue;
     if (inst.target_data.size() != 1 || !inst.target_data[0].is_relative_detector_id() ||
-        inst.target_data[0].val() >= num_detectors || inst.tag.empty()) {
+        inst.target_data[0].val() >= num_detectors) {
       return {};
     }
-    nlohmann::json meta = nlohmann::json::parse(inst.tag, nullptr, false);
-    if (meta.is_discarded() || !meta.is_object()) return {};
-    const auto& obj = (meta.contains("md") && meta["md"].is_object()) ? meta["md"] : meta;
-    std::string basis;
-    if (obj.contains("measure_basis") && obj["measure_basis"].is_string()) {
-      basis = obj["measure_basis"].get<std::string>();
-    } else if (obj.contains("basis") && obj["basis"].is_string()) {
-      basis = obj["basis"].get<std::string>();
-    }
-    if (basis != "X" && basis != "Z") return {};
-
     size_t det = inst.target_data[0].val();
-    bool is_flag = false;
-    if (obj.contains("is_flag") && obj["is_flag"].is_boolean()) {
-      is_flag = obj["is_flag"].get<bool>();
-    } else {
-      auto it = coords_map.find(det);
-      if (it != coords_map.end() && it->second.size() >= 5 &&
-          std::lround(it->second[4]) != 0) {
-        is_flag = true;
-      }
-    }
-
-    int label = is_flag ? (basis == "X" ? 0 : 1) : (basis == "X" ? 2 : 3);
-    if (comps[det] < 0) tagged_count++;
-    comps[det] = label;
-    if (label == 0) has_x_flag = true;
-    if (label == 1) has_z_flag = true;
+    has_det_inst[det] = true;
+    det_tags[det] = inst.tag;
   }
 
-  if (tagged_count != num_detectors || (!has_x_flag && !has_z_flag)) return {};
-  std::set<int> unique_labels(comps.begin(), comps.end());
-  if (unique_labels.size() < 2) return {};
+  std::vector<ParsedDetectorTag> parsed(num_detectors);
+  bool all_have_json_basis = true;
+  bool any_explicit_is_flag = false;
+  for (size_t d = 0; d < num_detectors; ++d) {
+    if (!has_det_inst[d]) {
+      all_have_json_basis = false;
+      continue;
+    }
+    parsed[d] = parse_detector_tag(det_tags[d]);
+    if (!parsed[d].has_basis) all_have_json_basis = false;
+    if (parsed[d].has_is_flag) any_explicit_is_flag = true;
+  }
 
-  FlagClassification out;
-  out.detector_components = std::move(comps);
-  if (has_x_flag) out.flag_components.push_back(0);
-  if (has_z_flag) out.flag_components.push_back(1);
-  return out;
+  // 1. JSON tags + optional 5th-coordinate flag convention take top precedence.
+  if (all_have_json_basis) {
+    std::vector<int> comps(num_detectors, -1);
+    for (size_t d = 0; d < num_detectors; ++d) {
+      auto it = coords_map.find(d);
+      const bool has_5th_flag = (it != coords_map.end()) && has_nonzero_fifth_coord(it->second);
+      const bool is_flag = parsed[d].has_is_flag ? parsed[d].is_flag : has_5th_flag;
+      comps[d] = is_flag ? (parsed[d].is_x_basis ? 0 : 1) : (parsed[d].is_x_basis ? 2 : 3);
+    }
+    auto res = finalize_flag_classification(std::move(comps));
+    if (!res.detector_components.empty() || any_explicit_is_flag) return res;
+  }
+
+  // 2. Fallback to Chromobius 4th-coordinate encoding (0..11) when JSON flag tags are absent.
+  std::vector<int> comps(num_detectors, -1);
+  for (size_t d = 0; d < num_detectors; ++d) {
+    auto it = coords_map.find(d);
+    const std::vector<double> empty_coords;
+    const auto& coords = (it != coords_map.end()) ? it->second : empty_coords;
+    if (parsed[d].has_basis && (parsed[d].has_is_flag || has_nonzero_fifth_coord(coords))) {
+      const bool is_flag = parsed[d].has_is_flag ? parsed[d].is_flag : true;
+      comps[d] = is_flag ? (parsed[d].is_x_basis ? 0 : 1) : (parsed[d].is_x_basis ? 2 : 3);
+      continue;
+    }
+    const int coord_comp = chromobius_coord_component(coords);
+    if (coord_comp < 0) return {};
+    if (parsed[d].has_basis) {
+      const bool is_flag = (coord_comp == 0 || coord_comp == 1);
+      comps[d] = is_flag ? (parsed[d].is_x_basis ? 0 : 1) : (parsed[d].is_x_basis ? 2 : 3);
+    } else {
+      comps[d] = coord_comp;
+    }
+  }
+  return finalize_flag_classification(std::move(comps));
 }
 
 DisjointComponentDem prepare_disjoint_component_dem(

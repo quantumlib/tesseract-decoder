@@ -17,11 +17,20 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 #include "stim.h"
 
 namespace tesseract_decoder {
+
+enum class MultipassDecomposition {
+  kBasis = 0,         // Two-component basis decomposition (X vs Z).
+  kBasisAndFlag = 1,  // Disjoint K-component (basis, is_flag) decomposition with flag conditioning.
+};
+
+MultipassDecomposition parse_multipass_decomposition(std::string_view value);
+const char* multipass_decomposition_name(MultipassDecomposition mode);
 
 struct TwoComponentDem {
   // Component IDs are normalized to 0 and 1. assignment_labels preserves the
@@ -69,11 +78,14 @@ struct DisjointComponentDem {
  * Classifies detectors into up to 4 disjoint (measure_basis, is_flag) components:
  *   0 = X_flag, 1 = Z_flag, 2 = X_stab, 3 = Z_stab.
  *
- * Basis is read from each detector's JSON tag ("measure_basis" or "basis",
- * including under a nested "md" object). Flag status is read from JSON
- * "is_flag" (boolean) or, when absent, from a non-zero 5th coordinate
- * (coords[4] != 0). Returns empty vectors if basis tags are incomplete or no
- * flag detectors are present.
+ * JSON detector tags ("measure_basis" or "basis", including under a nested "md"
+ * object) and JSON "is_flag" booleans take top precedence. When "is_flag" is
+ * absent in JSON, a non-zero 5th coordinate (coords[4] != 0) marks a flag.
+ * When JSON flag tags are absent or incomplete, falls back to the Chromobius
+ * 4th-coordinate convention if every detector has a finite integer coords[3] in
+ * {0..11} (0..2 -> X_stab, 3..5 -> Z_stab, 6..8 -> Z_flag, 9..11 -> X_flag).
+ * Returns empty vectors if classification is incomplete, no flag detectors are
+ * present, or fewer than 2 distinct components exist.
  */
 FlagClassification classify_detector_components_with_flags(const stim::DetectorErrorModel& dem);
 

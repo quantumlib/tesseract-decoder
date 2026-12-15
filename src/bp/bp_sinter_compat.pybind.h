@@ -13,6 +13,7 @@
 #include "bp/multi_pass_bp_decoder.h"
 #include "bp/osd_post_processor.h"
 #include "bp/tesseract_bp_decoder.h"
+#include "multi_pass/multi_pass_sinter_compat.pybind.h"
 #include "stim.h"
 #include "stim_utils.pybind.h"
 
@@ -95,7 +96,8 @@ struct TesseractBpSinterDecoder {
   bool use_batched_bp = true;
   bool use_multipass = DEFAULT_MULTIPASS;
   size_t num_passes = DEFAULT_NUM_PASSES;
-  bool split_flags = false;
+  tesseract_decoder::MultipassDecomposition multipass_decomposition =
+      tesseract_decoder::MultipassDecomposition::kBasis;
   py::object detector_classifier = py::none();
   py::object component_order = py::none();
   py::object flag_components = py::none();
@@ -105,7 +107,9 @@ struct TesseractBpSinterDecoder {
   TesseractBpSinterDecoder(const BPParams& p, std::optional<int> order = std::nullopt,
                            std::optional<int> weight = std::nullopt, bool osd = true,
                            bool batched = true, std::optional<bool> multipass = std::nullopt,
-                           size_t passes = DEFAULT_NUM_PASSES, bool split_flags_in = false,
+                           size_t passes = DEFAULT_NUM_PASSES,
+                           tesseract_decoder::MultipassDecomposition multipass_decomposition_in =
+                               tesseract_decoder::MultipassDecomposition::kBasis,
                            py::object detector_classifier_in = py::none(),
                            py::object component_order_in = py::none(),
                            py::object flag_components_in = py::none(),
@@ -116,18 +120,19 @@ struct TesseractBpSinterDecoder {
         use_osd(osd),
         use_batched_bp(batched),
         num_passes(passes),
-        split_flags(split_flags_in),
+        multipass_decomposition(multipass_decomposition_in),
         detector_classifier(std::move(detector_classifier_in)),
         component_order(std::move(component_order_in)),
         flag_components(std::move(flag_components_in)),
         suppressed_prob(suppressed_prob_in) {
     const bool has_custom_disjoint =
-        split_flags || !detector_classifier.is_none() || !component_order.is_none() ||
+        (multipass_decomposition == tesseract_decoder::MultipassDecomposition::kBasisAndFlag) ||
+        !detector_classifier.is_none() || !component_order.is_none() ||
         !flag_components.is_none();
     if (multipass.has_value() && !*multipass && has_custom_disjoint) {
       throw std::invalid_argument(
-          "split_flags, detector_classifier, component_order, and flag_components require "
-          "use_multipass=True.");
+          "multipass_decomposition='basis-and-flag', detector_classifier, component_order, and "
+          "flag_components require use_multipass=True.");
     }
     use_multipass = multipass.value_or(has_custom_disjoint ? true : DEFAULT_MULTIPASS);
   }
@@ -169,12 +174,13 @@ struct TesseractBpSinterDecoder {
     const BPParams eff = effective_params();
 
     const bool has_custom_disjoint =
-        split_flags || !detector_classifier.is_none() || !component_order.is_none() ||
+        (multipass_decomposition == tesseract_decoder::MultipassDecomposition::kBasisAndFlag) ||
+        !detector_classifier.is_none() || !component_order.is_none() ||
         !flag_components.is_none();
     if (has_custom_disjoint && !use_multipass) {
       throw std::invalid_argument(
-          "split_flags, detector_classifier, component_order, and flag_components require "
-          "use_multipass=True.");
+          "multipass_decomposition='basis-and-flag', detector_classifier, component_order, and "
+          "flag_components require use_multipass=True.");
     }
 
     if (use_multipass) {
@@ -182,7 +188,7 @@ struct TesseractBpSinterDecoder {
       mp_config.params = eff;
       mp_config.num_passes = num_passes;
       mp_config.soft_reweight = eff.use_soft_reweighting;
-      mp_config.split_flags = split_flags;
+      mp_config.multipass_decomposition = multipass_decomposition;
       mp_config.suppressed_prob = suppressed_prob;
 
       if (!detector_classifier.is_none()) {
@@ -305,13 +311,24 @@ void pybind_bp_sinter_compat(py::module& root) {
            py::kw_only(), py::arg("bit_packed_detection_event_data"));
 
   py::class_<TesseractBpSinterDecoder>(m, "TesseractBpSinterDecoder")
-      .def(py::init<BPParams, std::optional<int>, std::optional<int>, bool, bool,
-                    std::optional<bool>, size_t, bool, py::object, py::object, py::object,
-                    double>(),
+      .def(py::init([](const BPParams& p, std::optional<int> osd_order,
+                       std::optional<int> osd_weight, bool use_osd, bool use_batched_bp,
+                       std::optional<bool> use_multipass, size_t num_passes,
+                       const py::object& multipass_decomposition, py::object detector_classifier,
+                       py::object component_order, py::object flag_components,
+                       double suppressed_prob) {
+             return TesseractBpSinterDecoder(
+                 p, osd_order, osd_weight, use_osd, use_batched_bp, use_multipass, num_passes,
+                 tesseract_decoder::parse_py_multipass_decomposition(multipass_decomposition),
+                 std::move(detector_classifier), std::move(component_order),
+                 std::move(flag_components), suppressed_prob);
+           }),
            py::arg("params") = BPParams(), py::arg("osd_order") = py::none(),
            py::arg("osd_weight") = py::none(), py::arg("use_osd") = true,
            py::arg("use_batched_bp") = true, py::arg("use_multipass") = py::none(),
-           py::arg("num_passes") = DEFAULT_NUM_PASSES, py::arg("split_flags") = false,
+           py::arg("num_passes") = DEFAULT_NUM_PASSES,
+           py::arg("multipass_decomposition") =
+               tesseract_decoder::MultipassDecomposition::kBasis,
            py::arg("detector_classifier") = py::none(), py::arg("component_order") = py::none(),
            py::arg("flag_components") = py::none(), py::arg("suppressed_prob") = 1e-6)
       .def_static("BpOsd", &TesseractBpSinterDecoder::BpOsd, py::arg("max_iter") = DEFAULT_MAX_ITER)
@@ -327,7 +344,12 @@ void pybind_bp_sinter_compat(py::module& root) {
       .def_readwrite("use_batched_bp", &TesseractBpSinterDecoder::use_batched_bp)
       .def_readwrite("use_multipass", &TesseractBpSinterDecoder::use_multipass)
       .def_readwrite("num_passes", &TesseractBpSinterDecoder::num_passes)
-      .def_readwrite("split_flags", &TesseractBpSinterDecoder::split_flags)
+      .def_property(
+          "multipass_decomposition",
+          [](const TesseractBpSinterDecoder& d) { return d.multipass_decomposition; },
+          [](TesseractBpSinterDecoder& d, const py::object& value) {
+            d.multipass_decomposition = tesseract_decoder::parse_py_multipass_decomposition(value);
+          })
       .def_readwrite("detector_classifier", &TesseractBpSinterDecoder::detector_classifier)
       .def_readwrite("component_order", &TesseractBpSinterDecoder::component_order)
       .def_readwrite("flag_components", &TesseractBpSinterDecoder::flag_components)
@@ -339,7 +361,7 @@ void pybind_bp_sinter_compat(py::module& root) {
       .def(py::pickle(
           [](const TesseractBpSinterDecoder& d) {
             return py::make_tuple(d.params, d.osd_order, d.osd_weight, d.use_osd, d.use_batched_bp,
-                                  d.use_multipass, d.num_passes, d.split_flags,
+                                  d.use_multipass, d.num_passes, d.multipass_decomposition,
                                   d.detector_classifier, d.component_order, d.flag_components,
                                   d.suppressed_prob);
           },
@@ -350,7 +372,8 @@ void pybind_bp_sinter_compat(py::module& root) {
             return TesseractBpSinterDecoder(
                 t[0].cast<BPParams>(), t[1].cast<std::optional<int>>(),
                 t[2].cast<std::optional<int>>(), t[3].cast<bool>(), t[4].cast<bool>(),
-                t[5].cast<bool>(), t[6].cast<size_t>(), t[7].cast<bool>(), t[8], t[9], t[10],
+                t[5].cast<bool>(), t[6].cast<size_t>(),
+                tesseract_decoder::parse_py_multipass_decomposition(t[7]), t[8], t[9], t[10],
                 t[11].cast<double>());
           }));
 }

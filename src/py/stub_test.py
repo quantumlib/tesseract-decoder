@@ -128,6 +128,7 @@ class TestStubContents:
         "TesseractDecoder",
         "TesseractSinterCompiledDecoder",
         "TesseractSinterDecoder",
+        "MultipassDecomposition",
         "SchedulingStrategy",
         "SimplexConfig",
         "SimplexDecoder",

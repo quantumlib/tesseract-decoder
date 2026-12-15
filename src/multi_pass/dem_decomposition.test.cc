@@ -15,6 +15,7 @@
 #include "dem_decomposition.h"
 
 #include <array>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -256,6 +257,99 @@ TEST(DemDecompositionTest, ClassifiesFlagDetectorsFromJsonAndFifthCoordinate) {
         detector[{"measure_basis":"Z"}](1, 0, 0) D1
     )DEM");
   EXPECT_TRUE(classify_detector_components_with_flags(no_flag_dem).detector_components.empty());
+}
+
+TEST(DemDecompositionTest, ParsesMultipassDecompositionNames) {
+  EXPECT_EQ(parse_multipass_decomposition("basis"), MultipassDecomposition::kBasis);
+  EXPECT_EQ(parse_multipass_decomposition("basis-and-flag"), MultipassDecomposition::kBasisAndFlag);
+  EXPECT_EQ(parse_multipass_decomposition("basis_and_flag"), MultipassDecomposition::kBasisAndFlag);
+  EXPECT_STREQ(multipass_decomposition_name(MultipassDecomposition::kBasis), "basis");
+  EXPECT_STREQ(multipass_decomposition_name(MultipassDecomposition::kBasisAndFlag),
+               "basis-and-flag");
+  EXPECT_THROW(parse_multipass_decomposition("BASIS"), std::invalid_argument);
+  EXPECT_THROW(parse_multipass_decomposition("unknown"), std::invalid_argument);
+  EXPECT_THROW(parse_multipass_decomposition(""), std::invalid_argument);
+}
+
+TEST(DemDecompositionTest, ClassifiesChromobiusFourthCoordinateFlags) {
+  stim::DetectorErrorModel full_dem(R"DEM(
+        error(0.01) D0
+        error(0.01) D3 L0
+        detector(0, 0, 0, 0) D0
+        detector(0, 0, 0, 1) D1
+        detector(0, 0, 0, 2) D2
+        detector(0, 0, 0, 3) D3
+        detector(0, 0, 0, 4) D4
+        detector(0, 0, 0, 5) D5
+        detector(0, 0, 0, 6) D6
+        detector(0, 0, 0, 7) D7
+        detector(0, 0, 0, 8) D8
+        detector(0, 0, 0, 9) D9
+        detector(0, 0, 0, 10) D10
+        detector(0, 0, 0, 11) D11
+    )DEM");
+  auto fc = classify_detector_components_with_flags(full_dem);
+  EXPECT_EQ(fc.detector_components, (std::vector<int>{2, 2, 2, 3, 3, 3, 1, 1, 1, 0, 0, 0}));
+  EXPECT_EQ(fc.flag_components, (std::vector<int>{0, 1}));
+
+  // 3-class (Z_flag + X_stab + Z_stab).
+  stim::DetectorErrorModel z_flag_only(R"DEM(
+        error(0.01) D0 D1 D2 L0
+        detector(0, 0, 0, 2) D0
+        detector(0, 0, 0, 4) D1
+        detector(0, 0, 0, 7) D2
+    )DEM");
+  auto fc_z = classify_detector_components_with_flags(z_flag_only);
+  EXPECT_EQ(fc_z.detector_components, (std::vector<int>{2, 3, 1}));
+  EXPECT_EQ(fc_z.flag_components, (std::vector<int>{1}));
+
+  // Unflagged Chromobius 0..5 only returns empty so callers fall back to 2 components.
+  stim::DetectorErrorModel unflagged_chromobius(R"DEM(
+        error(0.01) D0
+        error(0.01) D1 L0
+        detector(0, 0, 0, 0) D0
+        detector(0, 0, 0, 1) D1
+        detector(0, 0, 0, 3) D2
+        detector(0, 0, 0, 5) D3
+    )DEM");
+  EXPECT_TRUE(
+      classify_detector_components_with_flags(unflagged_chromobius).detector_components.empty());
+
+  // Single-component all-flags returns empty.
+  stim::DetectorErrorModel single_comp(R"DEM(
+        error(0.01) D0 D1
+        detector(0, 0, 0, 6) D0
+        detector(0, 0, 0, 7) D1
+    )DEM");
+  EXPECT_TRUE(classify_detector_components_with_flags(single_comp).detector_components.empty());
+
+  // Non-integer, out-of-range, or missing 4th coordinates return empty.
+  for (const char* bad_det : {
+           "detector(0, 0, 0, 9.5) D0",
+           "detector(0, 0, 0, -1) D0",
+           "detector(0, 0, 0, 12) D0",
+           "detector(0, 0, 0) D0",
+       }) {
+    stim::DetectorErrorModel bad_dem((std::string(bad_det) + "\ndetector(1, 0, 0, 3) D1").c_str());
+    EXPECT_TRUE(classify_detector_components_with_flags(bad_dem).detector_components.empty());
+  }
+
+  stim::DetectorErrorModel nan_dem;
+  const std::vector<double> nan_coords = {0.0, 0.0, 0.0, std::numeric_limits<double>::quiet_NaN()};
+  const std::vector<double> ok_coords = {1.0, 0.0, 0.0, 3.0};
+  nan_dem.append_detector_instruction(nan_coords, stim::DemTarget::relative_detector_id(0), "");
+  nan_dem.append_detector_instruction(ok_coords, stim::DemTarget::relative_detector_id(1), "");
+  EXPECT_TRUE(classify_detector_components_with_flags(nan_dem).detector_components.empty());
+
+  // Explicit JSON is_flag=false takes precedence over coords[3] in 6..11.
+  stim::DetectorErrorModel explicit_json_false(R"DEM(
+        error(0.01) D0
+        error(0.01) D1 L0
+        detector[{"measure_basis":"X","is_flag":false}](0, 0, 0, 9) D0
+        detector[{"measure_basis":"Z","is_flag":false}](1, 0, 0, 3) D1
+    )DEM");
+  EXPECT_TRUE(
+      classify_detector_components_with_flags(explicit_json_false).detector_components.empty());
 }
 
 TEST(DemDecompositionTest, DisjointKTwoSidedFlagConditioningAndAutoCausalOrder) {

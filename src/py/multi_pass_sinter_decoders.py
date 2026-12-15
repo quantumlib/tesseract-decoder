@@ -29,6 +29,21 @@ from _tesseract_py_util.detector_basis import (
 )
 
 
+def _normalize_multipass_decomposition(
+    value: _core.MultipassDecomposition | str,
+) -> _core.MultipassDecomposition:
+    if isinstance(value, _core.MultipassDecomposition):
+        return value
+    if isinstance(value, str):
+        if value == "basis":
+            return _core.MultipassDecomposition.Basis
+        if value in ("basis-and-flag", "basis_and_flag"):
+            return _core.MultipassDecomposition.BasisAndFlag
+    raise ValueError(
+        f"Invalid multipass_decomposition {value!r}; expected 'basis' or 'basis-and-flag'."
+    )
+
+
 LegacyDetectorClassifier = Callable[[int, Sequence[float], str], int]
 DisjointComponentClassifier = Callable[[int, Sequence[float], str], Hashable]
 
@@ -129,7 +144,9 @@ class MultiPassSinterDecoder(sinter.Decoder):
         strategy=_core.SchedulingStrategy.Causal,
         *,
         detector_classifier: LegacyDetectorClassifier | None = None,
-        split_flags: bool = False,
+        multipass_decomposition: (
+            _core.MultipassDecomposition | str
+        ) = _core.MultipassDecomposition.Basis,
         component_classifier: DisjointComponentClassifier | None = None,
         component_order: Sequence[Hashable] | None = None,
         flag_components: Iterable[Hashable] | None = None,
@@ -177,7 +194,9 @@ class MultiPassSinterDecoder(sinter.Decoder):
             else automatic_detector_basis_classifier
         )
         self._legacy_detector_classifier = detector_classifier
-        self.split_flags = split_flags
+        self._multipass_decomposition = _normalize_multipass_decomposition(
+            multipass_decomposition
+        )
         self.component_classifier = component_classifier
         self.component_order = list(component_order) if component_order is not None else None
         self.flag_components = list(flag_components) if flag_components is not None else None
@@ -254,6 +273,17 @@ class MultiPassSinterDecoder(sinter.Decoder):
     def detector_classifier(self, value: LegacyDetectorClassifier | None) -> None:
         self._legacy_detector_classifier = value
 
+    @property
+    def multipass_decomposition(self) -> _core.MultipassDecomposition:
+        """Selected multi-pass decomposition mode (Basis or BasisAndFlag)."""
+        return self._multipass_decomposition
+
+    @multipass_decomposition.setter
+    def multipass_decomposition(
+        self, value: _core.MultipassDecomposition | str
+    ) -> None:
+        self._multipass_decomposition = _normalize_multipass_decomposition(value)
+
     def _classify_detector_components(self, dem: stim.DetectorErrorModel) -> list[int]:
         if self._legacy_detector_classifier is None:
             bases = classify_detector_bases(
@@ -305,8 +335,15 @@ class MultiPassSinterDecoder(sinter.Decoder):
                     flag_components=self.flag_components,
                 )
             )
-        elif self.split_flags:
-            detector_components = []
+        elif (
+            self._multipass_decomposition
+            == _core.MultipassDecomposition.BasisAndFlag
+        ):
+            flag_comps, _ = _core.bp.classify_detector_components_with_flags(dem)
+            if flag_comps:
+                detector_components = []
+            else:
+                detector_components = self._classify_detector_components(dem)
             if self.component_order is not None:
                 component_order = [int(x) for x in self.component_order]
             if self.flag_components is not None:
@@ -347,7 +384,7 @@ class MultiPassSinterDecoder(sinter.Decoder):
             num_passes=self.num_passes,
             base_config=base_config,
             strategy=self.strategy,
-            split_flags=self.split_flags,
+            multipass_decomposition=self._multipass_decomposition,
             component_order=component_order,
             flag_components=flag_components,
             suppressed_prob=self.suppressed_prob,

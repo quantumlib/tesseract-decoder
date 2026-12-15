@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../tesseract.h"
+#include "dem_decomposition.h"
 #include "error_correlations.h"
 #include "stim.h"
 
@@ -43,7 +44,7 @@ struct MultiPassTesseractConfig {
   size_t num_passes = 2;
   std::vector<int> detector_components;
   SchedulingStrategy strategy = SchedulingStrategy::Causal;
-  bool split_flags = false;
+  MultipassDecomposition multipass_decomposition = MultipassDecomposition::kBasis;
   std::vector<int> component_order;
   std::vector<int> flag_components;
   double suppressed_prob = 1e-6;

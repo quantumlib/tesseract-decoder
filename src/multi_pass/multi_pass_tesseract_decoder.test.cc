@@ -437,7 +437,7 @@ TEST(MultiPassTesseractDecoderTest, SplitFlagsThreeComponentTwoSidedConditioning
 
   MultiPassTesseractConfig cfg;
   cfg.component_config.dem = dem;
-  cfg.split_flags = true;
+  cfg.multipass_decomposition = MultipassDecomposition::kBasisAndFlag;
   MultiPassTesseractDecoder decoder(cfg);
 
   MultiPassExecutionPlan plan = decoder.get_execution_plan();
@@ -468,11 +468,36 @@ TEST(MultiPassTesseractDecoderTest, SplitFlagsDisambiguatesComplementaryObservab
 
   MultiPassTesseractConfig cfg;
   cfg.component_config.dem = dem;
-  cfg.split_flags = true;
+  cfg.multipass_decomposition = MultipassDecomposition::kBasisAndFlag;
   MultiPassTesseractDecoder decoder(cfg);
 
   EXPECT_TRUE(decoder.decode_result({0, 2, 3}).predictions.empty());
   EXPECT_EQ(decoder.decode_result({1, 2, 3}).predictions, std::vector<int>({0}));
+  EXPECT_TRUE(decoder.decode_result({0, 2, 3}).predictions.empty());
+}
+
+TEST(MultiPassTesseractDecoderTest, BasisAndFlagClassifiesChromobiusFourthCoordinateFlags) {
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.01) D0
+        error(0.01) D1
+        error(0.01) D2
+        error(0.01) D3 L0
+        error(0.02) D0 D2 D3
+        detector(0, 0, 0, 6) D0
+        detector(1, 0, 0, 0) D1
+        detector(2, 0, 0, 3) D2
+        detector(3, 0, 0, 4) D3
+    )DEM");
+
+  MultiPassTesseractConfig cfg;
+  cfg.component_config.dem = dem;
+  cfg.multipass_decomposition = MultipassDecomposition::kBasisAndFlag;
+  MultiPassTesseractDecoder decoder(cfg);
+
+  MultiPassExecutionPlan plan = decoder.get_execution_plan();
+  EXPECT_EQ(plan.components.size(), 3);
+  EXPECT_EQ(plan.num_passes, 3);
+  EXPECT_EQ(decoder.decode_result({2, 3}).predictions, std::vector<int>({0}));
   EXPECT_TRUE(decoder.decode_result({0, 2, 3}).predictions.empty());
 }
 

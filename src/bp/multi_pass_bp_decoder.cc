@@ -340,7 +340,8 @@ void MultiPassBpDecoder::initialize(const stim::DetectorErrorModel& dem,
   std::vector<int> comps = config.detector_components;
   std::vector<int> flag_comps = config.flag_components;
 
-  if (comps.empty() && config.split_flags) {
+  if (comps.empty() && config.multipass_decomposition ==
+                           tesseract_decoder::MultipassDecomposition::kBasisAndFlag) {
     auto fc = tesseract_decoder::classify_detector_components_with_flags(dem);
     if (!fc.detector_components.empty()) {
       comps = std::move(fc.detector_components);

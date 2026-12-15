@@ -94,7 +94,7 @@ struct Args {
 
   bool verbose = false;
   bool print_stats = false;
-  bool split_flags = false;
+  MultipassDecomposition multipass_decomposition = MultipassDecomposition::kBasis;
 
   bool sparsify_errors = false;
   int sparsify_base_degree = -1;
@@ -114,7 +114,7 @@ struct Args {
     config.component_config = component_config;
     config.num_passes = num_passes;
     config.strategy = multipass_strategy;
-    config.split_flags = split_flags;
+    config.multipass_decomposition = multipass_decomposition;
     auto decoder = std::make_unique<MultiPassTesseractDecoder>(std::move(config));
     if (print_plan) {
       std::cerr << decoder->get_execution_plan().str();
@@ -588,14 +588,17 @@ int main(int argc, char* argv[]) {
       .help("Enable multi-pass graph shattering for correlated error decoding")
       .flag()
       .store_into(args.multipass);
-  program.add_argument("--split-flags")
+  program.add_argument("--multipass-decomposition", "--multipass_decomposition")
       .help(
-          "Split detectors into disjoint (measure_basis, is_flag) passes with two-sided flag "
-          "conditioning (implies --multipass)")
-      .flag()
-      .action([&args](const std::string&) {
-        args.split_flags = true;
-        args.multipass = true;
+          "Multi-pass detector decomposition: basis (default) or basis-and-flag "
+          "(partitions detectors into disjoint (measure_basis, is_flag) passes with two-sided "
+          "flag conditioning; implies --multipass).")
+      .default_value(std::string("basis"))
+      .action([&args](const std::string& value) {
+        args.multipass_decomposition = parse_multipass_decomposition(value);
+        if (args.multipass_decomposition == MultipassDecomposition::kBasisAndFlag) {
+          args.multipass = true;
+        }
       });
   program.add_argument("--print-multipass-plan")
       .help("Print the multi-pass components, dependencies, and schedule to stderr")
@@ -779,6 +782,7 @@ int main(int argc, char* argv[]) {
         {"num_shots", shot},
         {"num_threads", args.num_threads},
         {"multipass", args.multipass},
+        {"multipass_decomposition", multipass_decomposition_name(args.multipass_decomposition)},
         {"multipass_strategy", scheduling_strategy_name(args.multipass_strategy)},
         {"multipass_num_passes", args.num_passes},
         {"sample_num_shots", args.sample_num_shots},

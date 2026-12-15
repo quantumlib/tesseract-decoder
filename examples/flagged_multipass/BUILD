@@ -12,44 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@rules_python//python:py_binary.bzl", "py_binary")
-load("@rules_python//python:py_library.bzl", "py_library")
-
-py_library(
-    name = "flagged_color_code",
-    srcs = ["flagged_color_code.py"],
-    imports = ["."],
-    visibility = ["//visibility:public"],
-    deps = ["@pypi//stim"],
-)
-
-py_library(
-    name = "heavy_hex_code",
-    srcs = ["heavy_hex_code.py"],
-    imports = ["."],
-    visibility = ["//visibility:public"],
-    deps = ["@pypi//stim"],
-)
-
-py_binary(
-    name = "generate_flagged_color",
-    srcs = ["flagged_color_code.py"],
-    main = "flagged_color_code.py",
-    deps = [":flagged_color_code"],
-)
-
-py_binary(
-    name = "generate_heavy_hex",
-    srcs = ["heavy_hex_code.py"],
-    main = "heavy_hex_code.py",
-    deps = [":heavy_hex_code"],
-)
-
 filegroup(
     name = "example_circuits",
     srcs = [
-        "flagged_color_d5.stim",
-        "heavy_hex_d5.stim",
+        "bell_flagged_color_d3.stim",
+        "bell_flagged_color_d5.stim",
     ],
     visibility = ["//visibility:public"],
 )

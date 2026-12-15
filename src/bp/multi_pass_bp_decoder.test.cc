@@ -39,7 +39,7 @@ TEST(MultiPassBpDecoderTest, SplitFlagsTwoSidedHookConditioning) {
 
   MultiPassBpConfig cfg;
   cfg.params = BPParams::Osd(20, 10, 2);
-  cfg.split_flags = true;
+  cfg.multipass_decomposition = tesseract_decoder::MultipassDecomposition::kBasisAndFlag;
   MultiPassBpDecoder decoder(dem, cfg);
 
   EXPECT_EQ(decoder.num_components(), 3);
@@ -102,7 +102,7 @@ TEST(MultiPassBpDecoderTest, SplitFlagsFallsBackCleanlyWithoutFlags) {
   MultiPassBpDecoder legacy_dec(dem, base_cfg);
 
   MultiPassBpConfig split_cfg;
-  split_cfg.split_flags = true;
+  split_cfg.multipass_decomposition = tesseract_decoder::MultipassDecomposition::kBasisAndFlag;
   MultiPassBpDecoder split_dec(dem, split_cfg);
 
   EXPECT_EQ(split_dec.num_components(), 2);
@@ -128,7 +128,7 @@ TEST(MultiPassBpDecoderTest, SplitFlagsDisambiguatesComplementaryObservableCoset
 
   MultiPassBpConfig cfg;
   cfg.params = BPParams::Osd(20, 10, 2);
-  cfg.split_flags = true;
+  cfg.multipass_decomposition = tesseract_decoder::MultipassDecomposition::kBasisAndFlag;
   MultiPassBpDecoder decoder(dem, cfg);
 
   auto batch = decoder.decode_batch({{0, 2, 3}, {1, 2, 3}, {0, 2, 3}});
@@ -136,6 +136,30 @@ TEST(MultiPassBpDecoderTest, SplitFlagsDisambiguatesComplementaryObservableCoset
   EXPECT_EQ(batch[0][0], 0);
   EXPECT_EQ(batch[1][0], 1);
   EXPECT_EQ(batch[2][0], 0);
+}
+
+TEST(MultiPassBpDecoderTest, BasisAndFlagClassifiesChromobiusFourthCoordinateFlags) {
+  stim::DetectorErrorModel dem(R"DEM(
+        error(0.01) D0
+        error(0.01) D1
+        error(0.01) D2
+        error(0.01) D3 L0
+        error(0.02) D0 D2 D3
+        detector(0, 0, 0, 6) D0
+        detector(1, 0, 0, 0) D1
+        detector(2, 0, 0, 3) D2
+        detector(3, 0, 0, 4) D3
+    )DEM");
+
+  MultiPassBpConfig cfg;
+  cfg.params = BPParams::Osd(20, 10, 2);
+  cfg.multipass_decomposition = tesseract_decoder::MultipassDecomposition::kBasisAndFlag;
+  MultiPassBpDecoder decoder(dem, cfg);
+
+  EXPECT_EQ(decoder.num_components(), 3);
+  EXPECT_EQ(decoder.pass_schedule().size(), 3);
+  EXPECT_EQ(decoder.decode({2, 3})[0], 1);
+  EXPECT_EQ(decoder.decode({0, 2, 3})[0], 0);
 }
 
 }  // namespace

@@ -1,11 +1,14 @@
-# Disjoint K-Component Multi-Pass Examples (`--split-flags`)
+# Disjoint K-Component Multi-Pass Examples (`--multipass-decomposition`)
 
-This directory contains two public flag-fault-tolerant QEC circuits whose detectors partition into more than two strictly disjoint classes by `(measure_basis, is_flag)`:
+This directory contains Bell-flagged 2D triangular 6.6.6 color code circuits (`bell_flagged_color_d3.stim`, `bell_flagged_color_d5.stim`) following Baireuther et al. (*New J. Phys.* 21, 013003, 2019), generated using Oscar Higgott's construction in `quantumlib/chromobius#10` (`bell_flagged_color_code_Z`, uniform depolarizing noise `p = 0.001`, `rounds = d`, `gates = all`).
 
-1. **Flagged 2D triangular 6.6.6 color code** (`flagged_color_code.py`, Chamberland, Kubica, Yoder, and Zhu, *New J. Phys.* 22, 023019, 2020): 4 disjoint classes (`X_flag`, `Z_flag`, `X_stab`, `Z_stab`).
-2. **IBM Heavy-Hex subsystem surface code** (`heavy_hex_code.py`, Chamberland, Zhu, Yoder, Hertzberg, and Cross, *Phys. Rev. X* 10, 011022, 2020): 3 disjoint classes (`Z_flag`, `X_stab`, `Z_stab`).
+Detectors in these circuits use the Chromobius fourth-coordinate convention (`coords[3]` in `0..11`), which partitions into 4 strictly disjoint components:
+- `0, 1, 2`: `X_stab`
+- `3, 4, 5`: `Z_stab`
+- `6, 7, 8`: `Z_flag`
+- `9, 10, 11`: `X_flag`
 
-Both `bp` and `tesseract` run single-pass decoding by default and accept `--multipass` for 2-component decoding. Passing `--split-flags` (CLI, implies `--multipass`) or `split_flags=True` / `detector_classifier` + `flag_components` (Python/Sinter, implies `use_multipass=True`) runs flag passes first, suppresses flag-guarded hook errors in downstream stabilizer sub-DEMs to `suppressed_prob=1e-6`, and unlocks them dynamically when flags fire.
+Both `bp` and `tesseract` run single-pass decoding by default and accept `--multipass` for 2-component decoding. Passing `--multipass-decomposition basis-and-flag` (CLI, implies `--multipass`) or `multipass_decomposition="basis-and-flag"` / `detector_classifier` + `flag_components` (Python/Sinter, implies `use_multipass=True`) runs flag passes first, suppresses flag-guarded hook errors in downstream stabilizer sub-DEMs to `suppressed_prob=1e-6`, and unlocks them dynamically when flags fire.
 
 ## C++ CLI quick start
 
@@ -15,41 +18,48 @@ Build `bp` and `tesseract`:
 bazel build --jobs=1 //src:bp //src:tesseract
 ```
 
-Decode the included `d = 5` circuits with 4-class / 3-class disjoint multi-pass BP-OSD:
+Decode the included `d = 5` circuit with 4-class disjoint multi-pass BP-OSD:
 
 ```bash
 ./bazel-bin/src/bp \
-  --circuit examples/flagged_multipass/flagged_color_d5.stim \
-  --split-flags --sample-num-shots 10000 --threads 8 --print-stats
-
-./bazel-bin/src/bp \
-  --circuit examples/flagged_multipass/heavy_hex_d5.stim \
-  --split-flags --sample-num-shots 10000 --threads 8 --print-stats
+  --circuit examples/flagged_multipass/bell_flagged_color_d5.stim \
+  --multipass-decomposition basis-and-flag \
+  --sample-num-shots 10000 --threads 8 --print-stats
 ```
 
-The same `--split-flags` option works on `./bazel-bin/src/tesseract`.
+The same `--multipass-decomposition basis-and-flag` option works on `./bazel-bin/src/tesseract`.
 
 ## Python / Sinter usage
 
-Zero-config flag splitting (reads standard Stim `measure_basis` + `is_flag` metadata):
+Zero-config flag+basis splitting (reads standard Stim `measure_basis` + `is_flag` metadata or Chromobius `coords[3]` in `0..11`):
 
 ```python
-import sinter
+import stim
 import tesseract_decoder
-from flagged_color_code import generate_flagged_color_code_circuit
 
-circuit = generate_flagged_color_code_circuit(distance=5, rounds=5, p=0.001, basis="Z")
-decoder = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(split_flags=True)
+circuit = stim.Circuit.from_file("examples/flagged_multipass/bell_flagged_color_d5.stim")
+decoder = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
+    multipass_decomposition="basis-and-flag"
+)
 ```
 
 Custom disjoint `K`-component classifier (any hashable component labels, optional `component_order`):
 
 ```python
 import tesseract_decoder
-from heavy_hex_code import classify_heavy_hex_detector
+
+def classify_by_coord3(det_id, coords, tag):
+    c3 = int(coords[3])
+    if c3 <= 2:
+        return "X_stab"
+    if c3 <= 5:
+        return "Z_stab"
+    if c3 <= 8:
+        return "Z_flag"
+    return "X_flag"
 
 decoder = tesseract_decoder.bp_sinter_compat.TesseractBpSinterDecoder(
-    detector_classifier=classify_heavy_hex_detector,
-    flag_components=["Z_flag"],
+    detector_classifier=classify_by_coord3,
+    flag_components=["X_flag", "Z_flag"],
 )
 ```

@@ -11,6 +11,7 @@
 #include "bp/multi_pass_bp_decoder.h"
 #include "bp/osd_post_processor.h"
 #include "bp/tesseract_bp_decoder.h"
+#include "multi_pass/multi_pass_sinter_compat.pybind.h"
 #include "stim.h"
 #include "stim_utils.pybind.h"
 
@@ -200,14 +201,16 @@ void add_bp_module(py::module& root) {
 
   py::class_<MultiPassBpConfig>(m, "MultiPassBpConfig")
       .def(py::init([](BPParams params, size_t num_passes, std::vector<int> detector_components,
-                       bool soft_reweight, bool split_flags, std::vector<int> component_order,
-                       std::vector<int> flag_components, double suppressed_prob) {
+                       bool soft_reweight, const py::object& multipass_decomposition,
+                       std::vector<int> component_order, std::vector<int> flag_components,
+                       double suppressed_prob) {
              MultiPassBpConfig cfg;
              cfg.params = std::move(params);
              cfg.num_passes = num_passes;
              cfg.detector_components = std::move(detector_components);
              cfg.soft_reweight = soft_reweight;
-             cfg.split_flags = split_flags;
+             cfg.multipass_decomposition =
+                 tesseract_decoder::parse_py_multipass_decomposition(multipass_decomposition);
              cfg.component_order = std::move(component_order);
              cfg.flag_components = std::move(flag_components);
              cfg.suppressed_prob = suppressed_prob;
@@ -215,13 +218,21 @@ void add_bp_module(py::module& root) {
            }),
            py::arg("params") = BPParams(), py::arg("num_passes") = DEFAULT_NUM_PASSES,
            py::arg("detector_components") = std::vector<int>(), py::arg("soft_reweight") = true,
-           py::arg("split_flags") = false, py::arg("component_order") = std::vector<int>(),
+           py::arg("multipass_decomposition") =
+               tesseract_decoder::MultipassDecomposition::kBasis,
+           py::arg("component_order") = std::vector<int>(),
            py::arg("flag_components") = std::vector<int>(), py::arg("suppressed_prob") = 1e-6)
       .def_readwrite("params", &MultiPassBpConfig::params)
       .def_readwrite("num_passes", &MultiPassBpConfig::num_passes)
       .def_readwrite("detector_components", &MultiPassBpConfig::detector_components)
       .def_readwrite("soft_reweight", &MultiPassBpConfig::soft_reweight)
-      .def_readwrite("split_flags", &MultiPassBpConfig::split_flags)
+      .def_property(
+          "multipass_decomposition",
+          [](const MultiPassBpConfig& cfg) { return cfg.multipass_decomposition; },
+          [](MultiPassBpConfig& cfg, const py::object& value) {
+            cfg.multipass_decomposition =
+                tesseract_decoder::parse_py_multipass_decomposition(value);
+          })
       .def_readwrite("component_order", &MultiPassBpConfig::component_order)
       .def_readwrite("flag_components", &MultiPassBpConfig::flag_components)
       .def_readwrite("suppressed_prob", &MultiPassBpConfig::suppressed_prob);

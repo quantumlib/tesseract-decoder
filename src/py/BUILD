@@ -148,8 +148,6 @@ py_test(
         "@pypi//sinter",
         "@pypi//stim",
         "@pypi//numpy",
-        "//examples/flagged_multipass:flagged_color_code",
-        "//examples/flagged_multipass:heavy_hex_code",
         "//src:lib_tesseract_decoder",
         ":multi_pass_sinter_decoders",
     ],

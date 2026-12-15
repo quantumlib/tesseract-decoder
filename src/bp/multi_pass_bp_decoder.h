@@ -28,7 +28,8 @@ struct MultiPassBpConfig {
   size_t num_passes = DEFAULT_NUM_PASSES;
   std::vector<int> detector_components;
   bool soft_reweight = true;
-  bool split_flags = false;
+  tesseract_decoder::MultipassDecomposition multipass_decomposition =
+      tesseract_decoder::MultipassDecomposition::kBasis;
   std::vector<int> component_order;
   std::vector<int> flag_components;
   double suppressed_prob = 1e-6;
