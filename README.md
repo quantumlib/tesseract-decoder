@@ -1,14 +1,14 @@
-<div align="center">
-
 <p align="center">
   <img src="https://github.com/user-attachments/assets/74a52d92-f7b4-40ed-a0e9-09b611fcbd9a" width="300" alt="Tesseract Decoder Logo">
 </p>
+
+<div align="center">
 
 # [Tesseract Decoder](https://quantumlib.github.io/tesseract-decoder)
 
 A Search-Based Decoder for Quantum Error Correction.
 
-[![Licensed under the Apache 2.0 open-source license](https://img.shields.io/badge/License-Apache%202.0-3c60b1.svg?logo=opensourceinitiative\&logoColor=white\&style=flat-square)](https://github.com/quantumlib/tesseract-decoder/blob/main/LICENSE)
+[![Licensed under the Apache 2.0 open-source license](https://img.shields.io/badge/License-Apache%202.0-3c60b1.svg?logo=opensourceinitiative&logoColor=white&style=flat-square)](https://github.com/quantumlib/tesseract-decoder/blob/main/LICENSE)
 ![C++](https://img.shields.io/badge/C++-20-fcbc2c?style=flat-square&logo=C%2B%2B&logoColor=white)
 
 [Installation](#installation) &ndash;
@@ -20,7 +20,6 @@ A Search-Based Decoder for Quantum Error Correction.
 [Contact](#contact)
 
 </div>
-
 
 Tesseract is a Most Likely Error decoder designed for Low Density Parity Check (LDPC) quantum
 error-correcting codes. It applies pruning heuristics and manifold orientation techniques during a
